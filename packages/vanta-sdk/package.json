@@ -183,6 +183,8 @@
     "fresh/family-wallet-generations.d.mts",
     "fresh/family-wallet-generations.mjs",
     "fresh/funded-indexeddb-store.mjs",
+    "fresh/family-token-approval-journal.mjs",
+    "fresh/family-token-approval-journal.d.mts",
     "fresh/generated-family-bridge-gateway.mjs",
     "fresh/generated-family-catalog.mjs",
     "fresh/generated-family-history-checkpoint.mjs",

@@ -3,6 +3,7 @@ import { depositWalletSubmissionCode, readDepositFailure, depositFailure, public
 import { matchesFamilyDepositApproval } from "../fresh/family-deposit-approval.mjs";
 import { encodeVantaFamilyReceivingAddress, decodeVantaFamilyReceivingAddress } from "../fresh/family-normal-address.mjs";
 import { SDK_TRANSACTION_CONFIRMATIONS } from "../fresh/transaction-confirmations.mjs";
+import { createFamilyTokenApprovalJournal } from "../fresh/family-token-approval-journal.mjs";
 import { getAddress as getAddress3, getBytes, toBeHex, keccak256 as keccak2562, Interface } from "ethers";
 import { getCompiledFamilyEvmRelease as getCompiledFamilyEvmRelease2 } from "../fresh/family-network.mjs";
 import { getCompiledVantaFamilyProofResources } from "../fresh/family-proof-resources.mjs";
@@ -135,8 +136,7 @@ async function createStealthOSAppWallet(input) {
   let activeHandleName = null, handleSubmissionAttempted = false;
   const depositReviews = /* @__PURE__ */ new Map();
   const paymentQuotes = /* @__PURE__ */ new Map();
-  const paymentApprovals = /* @__PURE__ */ new Map();
-  let approvingPaymentAsset = false;
+   let approvingPaymentAsset = false;
   let paymentContext = null;
   let activeDepositId = null, depositApprovalAttempted = false, depositApproved = false, depositSubmissionAttempted = false;
   const sendReviews = /* @__PURE__ */ new Map();
@@ -175,7 +175,6 @@ async function createStealthOSAppWallet(input) {
     depositReviews.clear();
     paymentContext = null;
     paymentQuotes.clear();
-    paymentApprovals.clear();
     approvingPaymentAsset = false;
     activeSendId = null;
     sendApproved = false;
@@ -537,8 +536,14 @@ async function createStealthOSAppWallet(input) {
     if (!context || !current || !quote || approvingPaymentAsset || quote.deadline <= Date.now() / 1e3 || getAddress3(quote.payer) !== getAddress3(current.wallet) || getAddress3(quote.pool) !== getAddress3(context.pool) || getAddress3(quote.asset) !== getAddress3(context.assetAddress) || paymentRecipient && quote.recipient !== recipientAddress) throw unavailable();
     if (BigInt(quote.asset) === 0n) return { transactionHash: null };
     const abi = new Interface(["function allowance(address,address) view returns(uint256)", "function approve(address,uint256) returns(bool)"]);
+    const bearer = sessionBearer;
+    const assertCurrentSync = () => {
+      if (disposed || session !== current || started !== revision || !bearer || sessionBearer !== bearer || current.expiresAt <= Date.now() / 1e3 || quote.deadline <= Date.now() / 1e3 || paymentQuotes.get(quoteId) !== quote || (paymentRecipient ? paymentContext : opened?.context) !== context) throw unavailable();
+    };
     const assertCurrent = async () => {
-      if (disposed || session !== current || started !== revision || await selected() !== current.wallet || await authorization() !== sessionBearer) throw unavailable();
+      assertCurrentSync();
+      if (await selected() !== current.wallet || await authorization() !== bearer) throw unavailable();
+      assertCurrentSync();
     };
     const allowance = async () => {
       await assertCurrent();
@@ -575,24 +580,32 @@ async function createStealthOSAppWallet(input) {
       return { receipt, tx, block, head };
     };
     approvingPaymentAsset = true;
+    let journal;
     try {
-      if (await allowance() >= BigInt(quote.amountAtomic)) return { transactionHash: null };
-      const data = abi.encodeFunctionData("approve", [quote.pool, quote.amountAtomic]);
-      let saved = paymentApprovals.get(quoteId);
+      journal = await createFamilyTokenApprovalJournal({ chainId, genesisHash: release.pins.genesisHash.toLowerCase(), wallet: current.wallet, token: quote.asset, spender: quote.pool });
+      await assertCurrent();
+      let saved = await journal.read();
+      if (!saved && await allowance() >= BigInt(quote.amountAtomic)) return { transactionHash: null };
       if (!saved) {
-        saved = {};
-        paymentApprovals.set(quoteId, saved);
-        await assertCurrent();
-        try {
-          const hash = await input.provider.request({ method: "eth_sendTransaction", params: [{ chainId: toBeHex(chainId), from: current.wallet, to: quote.asset, data, value: "0x0" }] });
-          if (typeof hash !== "string" || !/^0x[0-9a-f]{64}$/iu.test(hash)) throw Error("Token approval outcome is uncertain. Check your wallet activity before continuing.");
-          saved.transactionHash = hash;
-        } catch (error) {
-          if (error?.code === 4001) paymentApprovals.delete(quoteId);
-          throw error;
+        const reserved = await journal.reserve(quote.amountAtomic);
+        saved = reserved.record;
+        if (reserved.created) {
+          let invoked = false;
+          try {
+            await assertCurrent();
+            assertCurrentSync();
+            invoked = true;
+            const hash = await input.provider.request({ method: "eth_sendTransaction", params: [{ chainId: toBeHex(chainId), from: current.wallet, to: quote.asset, data: saved.data, value: "0x0" }] });
+            if (typeof hash !== "string" || !/^0x[0-9a-f]{64}$/iu.test(hash)) throw Error("Token approval outcome is uncertain. Check your wallet activity before continuing.");
+            saved = await journal.attach(saved, hash.toLowerCase());
+          } catch (error) {
+            if (!invoked) await journal.clear(saved);
+            throw error;
+          }
         }
       }
-      if (!saved.transactionHash) throw Error("Token approval outcome is uncertain. Check your wallet activity before continuing.");
+      const data = saved.data;
+      if (!saved.transactionHash) throw Error("Token approval is pending or its outcome is uncertain. Check your wallet activity before continuing.");
       while (Date.now() / 1e3 < quote.deadline) {
         await assertCurrent();
         let receipt = await input.provider.request({ method: "eth_getTransactionReceipt", params: [saved.transactionHash] });
@@ -609,7 +622,10 @@ async function createStealthOSAppWallet(input) {
           if (!quantity(tx?.value) || !quantity(tx?.chainId) || !quantity(receipt.blockNumber) || !quantity(receipt.status) || !quantity(head)) throw Error("Token approval confirmation is missing required transaction metadata. No approval was resent.");
           if (!tx || getAddress3(tx.from) !== getAddress3(current.wallet) || getAddress3(tx.to) !== getAddress3(quote.asset) || (tx.input ?? tx.data).toLowerCase() !== data.toLowerCase() || BigInt(tx.value) !== 0n || BigInt(tx.chainId) !== BigInt(chainId) || !block || String(block.hash).toLowerCase() !== String(receipt.blockHash).toLowerCase()) throw Error("Token approval transaction differs from the reviewed deposit.");
           if (BigInt(head) - BigInt(receipt.blockNumber) + 1n >= BigInt(SDK_TRANSACTION_CONFIRMATIONS)) {
-            if (BigInt(receipt.status) !== 1n || await allowance() < BigInt(quote.amountAtomic)) throw Error("Token approval failed.");
+            await assertCurrent();
+            await journal.clear(saved);
+            if (BigInt(receipt.status) !== 1n) throw Error("Token approval failed.");
+            if (await allowance() < BigInt(quote.amountAtomic)) throw Error("Previous token approval confirmed but does not cover this amount. Review and approve the new amount.");
             return { transactionHash: saved.transactionHash };
           }
         }
@@ -617,7 +633,8 @@ async function createStealthOSAppWallet(input) {
       }
       throw Error("Deposit review expired while confirming token approval. Review the deposit again.");
     } finally {
-      approvingPaymentAsset = false;
+      journal?.close();
+      if (started === revision) approvingPaymentAsset = false;
     }
   };
   return Object.freeze({
