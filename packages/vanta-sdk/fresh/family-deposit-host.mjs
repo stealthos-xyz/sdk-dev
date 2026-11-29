@@ -203,7 +203,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
      stage="Pending deposit journal";return review(await journal.reserve(record));
     }catch(error){throw depositFailure(error,stage);}finally{busy=false;}
    };
-  return Object.freeze({
+  const api={
    warmProofRuntime:()=>proofs.warmDepositRuntime(),
    async warmWalletClearance(){
     live();const state=await poolState();return requireNativeWalletClearance({release,payer,verifier:state.clearance,
@@ -276,29 +276,45 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async reconcileDeposit({preparedId,transactionHash}={}){
     live();const r=await journal.read(hash(preparedId));session(r.amountAtomic);
     if(r.paymentRecipient!==recipientAddress)fail('saved payment recipient differs');
-    if(["finalized","failed","expired-unused"].includes(r.phase))
+    if(["failed","expired-unused"].includes(r.phase)&&!r.everFinalized)
      return Object.freeze({...review(r),transactionHash:r.transactionHash});
     // Reconcile the exact prepared transaction and its three public outputs.
     // Never send wallet-specific note filters or replay pool balance history.
-    if(depositTransactionDigest(r.transaction)!==r.transactionDigest||!same(r.quoteNonce,r.plan.quote.nonce)||
-      !Number.isSafeInteger(r.preparedAtBlock)||r.preparedAtBlock<d.deploymentBlock)fail('saved deposit transaction differs');
+    if((r.transaction?(depositTransactionDigest(r.transaction)!==r.transactionDigest||!same(r.quoteNonce,r.plan.quote.nonce)):
+      (!r.receiptEvidence||!same(r.quoteNonce,r.receiptEvidence.quoteNonce)))||
+      !Number.isSafeInteger(r.preparedAtBlock)||r.preparedAtBlock<d.deploymentBlock)fail('saved deposit receipt evidence is unavailable or differs');
     await Promise.all([provider,verificationProvider].map(p=>verifyCompiledFamilyOperationRuntime(p,d.pool,releaseContext,['native-screening-clearance'])));
     const result=await reconcileFamilyDepositReceipt({provider,verificationProvider,record:r,transactionHash,
      validateAnchor:async anchor=>{await pinCode(d.pool,anchor);await stable(anchor);},
      readUsedNonce:async anchor=>(await both(d.pool,ABI,nonceMethod,[r.quoteNonce],anchor))[0]});
-    if(result.phase==='finalized'&&!publicRecipient){
+    if(result.phase==='finalized'&&!publicRecipient&&r.transaction){
      const restored=await delivery.decrypt({wallet,envelope:r.plan.encryptedOutputs[0],commitment:r.plan.ownedNote.commitment});
      if(!restored||Object.keys(restored.note).length!==Object.keys(r.plan.ownedNote).length||
        Object.keys(r.plan.ownedNote).some(key=>restored.note[key]!==r.plan.ownedNote[key]))fail('recovered deposit opening differs');
     }
     await stable(result.anchor);
-    if(['finalized','failed','expired-unused'].includes(result.phase))await journal.mark(r.preparedId,result.phase,result.transactionHash);
+    if(['finalized','failed','expired-unused'].includes(result.phase))await journal.markReconciled(r,result.phase,result.transactionHash,result.receiptAnchor);
+    else if(r.phase==='finalized'||r.everFinalized)await journal.markReconciled(r,'broadcast-uncertain');
     const current=await journal.read(r.preparedId);return Object.freeze({...review(current),transactionHash:current.transactionHash});
    },
-   async listDepositHistory(){live();return Object.freeze((await journal.list()).filter(r=>r.paymentRecipient===recipientAddress).map(r=>Object.freeze({...review(r),transactionHash:r.transactionHash??null})));},
+   async listDepositHistory(){
+    live();const saved=(await journal.list()).filter(r=>r.paymentRecipient===recipientAddress),checked=new Map(),result=[];
+    const anchorIsCurrent=async anchor=>{
+     if(!anchor)return false;
+     const key=anchor.number+':'+anchor.hash;
+     if(!checked.has(key))checked.set(key,Promise.all([provider.getBlock(anchor.number),verificationProvider.getBlock(anchor.number)]).then(blocks=>blocks.every(block=>block?.number===anchor.number&&same(block.hash,anchor.hash))));
+     return checked.get(key);
+    };
+    for(const r of saved){
+     if((r.phase==='finalized'||r.everFinalized)&&!await anchorIsCurrent(r.receiptAnchor))
+      result.push(await api.reconcileDeposit({preparedId:r.preparedId}));
+     else result.push(Object.freeze({...review(r),transactionHash:r.transactionHash??null}));
+    }
+    return Object.freeze(result);
+   },
    async listPendingDeposits(){live();return Object.freeze((await journal.list()).filter(r=>r.paymentRecipient===recipientAddress&&!["finalized","expired-unused","failed"].includes(r.phase)).map(review));},
    dispose,
-  });
+  };return Object.freeze(api);
  }catch(error){dispose();throw error;}
 }
 

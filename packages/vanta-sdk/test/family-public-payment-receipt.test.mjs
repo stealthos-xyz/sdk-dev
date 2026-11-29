@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Interface,keccak256} from 'ethers';
 import {verifyPublicPaymentReceipt,reconcileFamilyDepositReceipt} from '../fresh/family-public-payment-receipt.mjs';
+import {depositTransactionDigest} from '../fresh/family-deposit-wire.mjs';
 const hash=n=>'0x'+n.toString(16).padStart(64,'0'),address=n=>'0x'+n.toString(16).padStart(40,'0');
 const abi=new Interface(['event CanonicalKzgRow(uint64 indexed epoch,uint64 indexed row,uint256 indexed commitment)','event CanonicalEncryptedNote(uint64 indexed epoch,uint64 indexed row,uint256 indexed commitment,bytes32 envelopeHash,bytes encryptedEnvelope)']);
 function fixture(){
@@ -74,4 +75,14 @@ test('a known reverted receipt is terminal without discovery; missing receipt st
  assert.equal((await reconcileFamilyDepositReceipt(base)).phase,'failed');
  const missing={...provider,getTransactionReceipt:async()=>null};
  assert.equal((await reconcileFamilyDepositReceipt({...base,provider:missing,verificationProvider:{...missing}})).phase,'pending');
+});
+
+test('compacted confirmed deposits revalidate exact transaction and encrypted output hashes after reorg',async()=>{
+ const f=fixture(),original=f.record,quoteNonce=hash(77);
+ const record={pool:original.transaction.to,transactionDigest:depositTransactionDigest(original.transaction),preparedAtBlock:10,deadline:1001,quoteNonce,transactionHash:hash(8),receiptEvidence:{epoch:1,rowStart:4,quoteNonce,outputs:original.plan.outputs,envelopeHashes:original.plan.encryptedOutputs.map(value=>keccak256(value))}};
+ const check=provider=>reconcileFamilyDepositReceipt({record,provider,verificationProvider:{...provider},validateAnchor:async()=>{},readUsedNonce:async()=>false});
+ assert.equal((await check(f.provider)).phase,'finalized');
+ const missing={...f.provider,getTransactionReceipt:async()=>null,getTransaction:async()=>null};
+ assert.equal((await check(missing)).phase,'pending');
+ f.tx.data='0xabcd';await assert.rejects(check(f.provider));
 });
