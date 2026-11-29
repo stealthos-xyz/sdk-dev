@@ -43,6 +43,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
  if(publicRecipient){for(const [key,value]of Object.entries({chainId:resources.chainId,familyTag:resources.familyTag,genesisHash:resources.genesisHash,generationId:resources.generationId,setupId:d.setupId,pool:d.pool,asset:d.asset}))
   if(publicRecipient[key]!==value)fail('payment recipient belongs to a different network, generation, pool or asset');}
  const recipientAddress=publicRecipient?encodeVantaFamilyReceivingAddress(publicRecipient):undefined;
+  const requireVerifiedPayment=()=>{if(publicRecipient)fail('Recipient ownership proof is unavailable. External private payments are temporarily disabled.');};
  const appAssets=partnerAssetConfiguration?createVantaFamilyPartnerAssetConfiguration({...partnerAssetConfiguration,provider,verificationProvider,releaseContext,fetcher:fetcher??fetch}):null;
  const enabled=async()=>{if(appAssets){await appAssets.refresh();appAssets.requireAsset(d.asset,{operation:'deposit'});}};
  const controller=new AbortController(),abort=()=>controller.abort();if(signal?.aborted)abort();else signal?.addEventListener("abort",abort,{once:true});
@@ -137,7 +138,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
   const prepareDeposit=async({amountAtomic,partnerHandle}={},expectedQuote)=>{
     if(busy)fail("another deposit is running");busy=true;let stage="Wallet session";
     try{
-     const gross=depositAmount(amountAtomic),authority=session(amountAtomic);
+     requireVerifiedPayment();const gross=depositAmount(amountAtomic),authority=session(amountAtomic);
      stage="Supported asset";await enabled();stage="Pool bindings";const state=await poolState(),common={release,resources,asset,provider,verificationProvider,relayerUrl,fetcher,signal:controller.signal};
      stage="Receiving routes";const [protocol,partner]=await Promise.all([resolveFamilyDepositRoute({...common,handle:"protocol.stealth"}),resolveFamilyDepositRoute({...common,handle:partnerHandle})]);
      stage="Partner fee policy";const membership=await registry.resolveMembership({asset,basePartnerId:BigInt(partner.handleId),operation:2,relation:"combined"});
@@ -214,7 +215,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async quoteDeposit({amountAtomic,partnerHandle}={}){
     if(busy)fail('another deposit is running');busy=true;let stage='Wallet session';
     try{
-     const gross=depositAmount(amountAtomic);session(amountAtomic);
+     requireVerifiedPayment();const gross=depositAmount(amountAtomic);session(amountAtomic);
      // Review is a public fee estimate, not deposit preparation. Authenticate
      // just its registry/asset scope here; all routes, screening, pool bindings,
      // app eligibility and proof checks remain mandatory after confirmation.
@@ -245,7 +246,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async executeDeposit({preparedId}={}){
     if(busy)fail("another deposit is running");busy=true;let stage="Supported asset";
     try{
-     await enabled();stage="Pending deposit journal";const r=await journal.read(hash(preparedId));stage="Wallet session";const authority=session(r.amountAtomic);
+     requireVerifiedPayment();await enabled();stage="Pending deposit journal";const r=await journal.read(hash(preparedId));stage="Wallet session";const authority=session(r.amountAtomic);
      if(r.paymentRecipient!==recipientAddress)fail('saved payment recipient differs');
      if(r.phase!=="prepared"||r.session.subjectId!==authority.subjectId||r.session.sessionId!==authority.sessionId)fail("deposit cannot be submitted again");
      if(depositTransactionDigest(r.transaction)!==r.transactionDigest)fail("stored transaction bytes differ");

@@ -13,6 +13,7 @@ import {createVantaFamilyPartnerRegistry} from './family-partner-registry.mjs';
 import {createVantaEnhancedFundingRuntime} from './family-enhanced-funding-runtime.mjs';
 import {createFamilyNoteDelivery,normalizeFamilyPrivateMemo,FAMILY_PRIVATE_MEMO_MAX_BYTES} from './family-note-delivery.mjs';
 import {recoverFamilyCanonicalNotes} from './family-note-recovery.mjs';
+import {requireLocallyVerifiedRecipient} from './family-normal-address.mjs';
 import {createFamilySpendFence} from './family-spend-fence.mjs';
 import {selectFamilyPrivateSendNotes} from './family-normal-selection.mjs';
 import {readVantaFamilyProtocolFees} from './family-fee-policy.mjs';
@@ -108,6 +109,9 @@ async function createNormalHost({walletController,store,provider,verificationPro
   try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>32768)fail('Fee response exceeds its limit.');chunks.push(value);}}finally{await reader.cancel().catch(()=>{});}
   const bytes=new Uint8Array(size);let n=0;for(const part of chunks){bytes.set(part,n);n+=part.length;}live();const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   if(!response.ok)fail(typeof result.error==='string'&&/^(?:Relayer gas:|Relayer submission:|The private transaction)/u.test(result.error)&&result.error.length<240?result.error:'Relayer authorization is unavailable.');return result;};
+ const verifyPaymentRecipient=async recipient=>{
+  if(operation===1){requireLocallyVerifiedRecipient(recipient,await delivery.walletRecipient(wallet));live();}
+ };
  const inventory=()=>recoverFamilyCanonicalNotes({provider,verificationProvider,delivery,wallet,deploymentBlock:d.deploymentBlock});
  // Only read-only review may reuse the display checkpoint. Funded preparation
  // and reconciliation always call the independent canonical inventory above.
@@ -195,7 +199,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    const batch=payments?{recipients:payments.map(row=>row.recipient),amounts:payments.map(row=>row.amountAtomic)}:undefined;
    const recipient=operation===0&&!batch?getAddress(input.recipient).toLowerCase():input.recipient;
    live();if(busy)fail('Another transfer is in progress.');busy=true;let id,reserved=false,saved=false;
-   try{await enabled();if(typeof amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||BigInt(amountAtomic)>=(1n<<120n))fail('Enter a positive supported amount.');
+   try{await verifyPaymentRecipient(recipient);await enabled();if(typeof amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||BigInt(amountAtomic)>=(1n<<120n))fail('Enter a positive supported amount.');
     const [,recovered,blocked]=await Promise.all([verifyOperation(),inventory(),fences.blocked()]);const initial=selectFamilyPrivateSendNotes(recovered,blocked,BigInt(expectedReview.totalDebitAtomic)+(operation===1?1n:2n),gas.width);
     if(!initial)fail('Insufficient unlocked private balance.');
     const requestRoute=routed?{operation,receiver:getAddress(input.receiver).toLowerCase(),amount:amountAtomic,
@@ -241,6 +245,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    let unsigned;
    try{await enabled();let row=await read(preparedId);if(Boolean(row.batch)!==batch||row.phase!=='prepared')fail('Reconcile the saved transfer before retrying.');
     unsigned=row;
+    await verifyPaymentRecipient(row.review.recipient);
     if(row.schema!=='stealthos-family-private-send-v2')fail('Cancel this earlier wallet-paid review and review a new relayed transaction.');
     if(!row.batch)await simulate(row);
     if(await approvePrivateSend(review(row))!==true)fail('Transfer approval declined.');
@@ -256,7 +261,13 @@ async function createNormalHost({walletController,store,provider,verificationPro
     let hash=status.transactionHash;
     if(!hash&&status.state==='not-submitted'){
      const now=await provider.getBlock('latest');
-     if(now?.timestamp<row.q.deadline-15)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
+     if(now?.timestamp<row.q.deadline-15){
+      if(operation!==1)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
+      else {
+       let verified=false;try{await verifyPaymentRecipient(row.review.recipient);verified=true;}catch{/* keep reconciliation read-only for unbound recipients */}
+       if(verified)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
+      }
+     }
     }
     if(hash){if(!word(hash))fail('Invalid relayer transaction hash.');row=await set(preparedId,r=>({...r,transactionHash:hash}));}}
    if(transactionHash!==undefined){if(!word(transactionHash)||!['submitting','included'].includes(row.phase))fail('Only a submitted transfer can recover a transaction hash.');
