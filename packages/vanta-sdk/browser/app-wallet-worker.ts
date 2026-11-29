@@ -409,9 +409,10 @@ async function invoke(command: FamilyCommand, payload: Record<string, unknown>, 
         if(Object.keys(payload).sort().join()!=="amountAtomic,partnerHandle"||typeof payload.amountAtomic!=="string"||typeof payload.partnerHandle!=="string")fail();
         return await depositHost[command](payload as {amountAtomic:string;partnerHandle:string});
       }
-      if(command==='reconcileDeposit'&&config.paymentRecipient){
+      if(command==='reconcileDeposit'){
         if(Object.keys(payload).filter(k=>k!=='transactionHash').join()!=='preparedId'||typeof payload.preparedId!=='string'||payload.transactionHash!==undefined&&(typeof payload.transactionHash!=='string'||!/^0x[0-9a-f]{64}$/iu.test(payload.transactionHash)))fail();
-        return await depositHost.reconcileDeposit(payload as {preparedId:string;transactionHash?:string});
+        // Private wallets reconcile only their durable journal; an optional legacy hash is never trusted.
+         return await depositHost.reconcileDeposit(config.paymentRecipient ? payload as {preparedId:string;transactionHash?:string} : {preparedId:payload.preparedId as string});
       }
       if(Object.keys(payload).join()!=="preparedId"||typeof payload.preparedId!=="string")fail();
       return await depositHost[command]({preparedId:payload.preparedId as string});

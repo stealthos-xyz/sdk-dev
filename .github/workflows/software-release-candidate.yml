@@ -1,4 +1,4 @@
-name: SDK 0.4.68 release candidate
+name: SDK 0.4.69 release candidate
 on:
   push:
     branches: [main]
@@ -27,13 +27,14 @@ jobs:
       - run: npm ci
       - run: npm run verify:release -- 0.4.66
       - run: npm run verify:release -- 0.4.67
+      - run: npm run verify:release -- 0.4.68
       - run: npm test
       - run: npm run build
       - name: Construct exact unsigned publication and record hashes
         run: node scripts/prepare-software-release.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: unsigned-sdk-0.4.68
+          name: unsigned-sdk-0.4.69
           path: .release-candidate/
           include-hidden-files: true
           retention-days: 14
