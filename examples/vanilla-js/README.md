@@ -1,8 +1,8 @@
 # Partner reference app (vanilla ESM)
 
-A small browser integration for the signed 0.4.66 SDK. It demonstrates connected wallet onboarding, encrypted backup, receiving addresses/handles, asset selection and balances, all reviewed funded operations, and manual history reconciliation. It is a testnet engineering reference, not a production wallet UI or a live acceptance certificate.
+A small browser integration for the signed 0.4.68 SDK. It demonstrates connected wallet onboarding, encrypted backup, receiving addresses/handles, asset selection and balances, all reviewed funded operations, and manual history reconciliation. It is a testnet engineering reference, not a production wallet UI or a live acceptance certificate.
 
-1. Register the HTTPS app origin and supported assets at https://partners.stealthos.xyz. Download the matching 0.4.66 configuration with independent RPC endpoints.
+1. Register the HTTPS app origin and supported assets at https://partners.stealthos.xyz. Download the matching 0.4.68 configuration with primary/fallback RPC endpoints.
 2. From this directory run `npm install`, then save the lockfile in your own integration repository. The SDK archive and esbuild versions are pinned.
 3. Put your downloaded public JSON at `public/stealthos-partner-config.json`.
 4. Run `npm test` for isolated flow tests (mock SDK, no funds) and `npm run build`. Deploy `public/` to the exact registered HTTPS origin. The build creates app.mjs and the two required worker files.
