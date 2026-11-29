@@ -256,7 +256,9 @@ export async function createStealthOSAppWallet(input: {
             if(!review||!tx||Object.keys(tx).sort().join()!=="chainId,data,from,preparedId,to,transactionDigest,value"||
               tx.preparedId!==activeDepositId||tx.chainId!==chainId||getAddress(tx.from).toLowerCase()!==current.wallet||
               getAddress(tx.to).toLowerCase()!==review.pool.toLowerCase()||tx.transactionDigest!==review.transactionDigest||
-              depositTransactionDigest(tx)!==review.transactionDigest||review.deadline<=Date.now()/1000||await selected()!==current.wallet)throw unavailable();
+              depositTransactionDigest(tx)!==review.transactionDigest||review.deadline<=Date.now()/1000||await selected()!==current.wallet||await authorization()!==sessionBearer||
+               disposed||active!==revision||session!==current||port!==target||current.expiresAt<=Date.now()/1000||
+               tx.preparedId!==activeDepositId||!depositApproved||review.deadline<=Date.now()/1000)throw unavailable();
           }catch{
             if(active===revision)target.postMessage({id:data.id,ok:false,code:DEPOSIT_SUBMISSION_REJECTED});
             return;

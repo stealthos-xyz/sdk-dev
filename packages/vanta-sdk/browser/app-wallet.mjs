@@ -331,7 +331,7 @@ async function createStealthOSAppWallet(input) {
           depositSubmissionAttempted = true;
           const review = depositReviews.get(activeDepositId), tx = data.value;
           try {
-            if (!review || !tx || Object.keys(tx).sort().join() !== "chainId,data,from,preparedId,to,transactionDigest,value" || tx.preparedId !== activeDepositId || tx.chainId !== chainId || getAddress3(tx.from).toLowerCase() !== current.wallet || getAddress3(tx.to).toLowerCase() !== review.pool.toLowerCase() || tx.transactionDigest !== review.transactionDigest || depositTransactionDigest(tx) !== review.transactionDigest || review.deadline <= Date.now() / 1e3 || await selected() !== current.wallet) throw unavailable();
+            if (!review || !tx || Object.keys(tx).sort().join() !== "chainId,data,from,preparedId,to,transactionDigest,value" || tx.preparedId !== activeDepositId || tx.chainId !== chainId || getAddress3(tx.from).toLowerCase() !== current.wallet || getAddress3(tx.to).toLowerCase() !== review.pool.toLowerCase() || tx.transactionDigest !== review.transactionDigest || depositTransactionDigest(tx) !== review.transactionDigest || review.deadline <= Date.now() / 1e3 || await selected() !== current.wallet || await authorization() !== sessionBearer || disposed || active !== revision || session !== current || port !== target || current.expiresAt <= Date.now() / 1e3 || tx.preparedId !== activeDepositId || !depositApproved || review.deadline <= Date.now() / 1e3) throw unavailable();
           } catch {
             if (active === revision) target.postMessage({ id: data.id, ok: false, code: DEPOSIT_SUBMISSION_REJECTED });
             return;
