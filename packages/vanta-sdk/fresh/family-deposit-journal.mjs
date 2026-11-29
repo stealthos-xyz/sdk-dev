@@ -18,6 +18,7 @@ function compact(row){
    outputs:plan.outputs.slice(0,3).map(String),
    envelopeHashes:plan.encryptedOutputs.slice(0,3).map(value=>keccak256(value))
   }:undefined;
+ if(!evidence&&row.phase==='finalized')return row;
  return {...rest,...(evidence?{receiptEvidence:evidence}:{}),session:{subjectId:session.subjectId,sessionId:session.sessionId},
   plan:{quote:{partnerFeeCap:plan.quote.partnerFeeCap},ownedNote:{amount_units:plan.ownedNote.amount_units}}};
 }
@@ -27,7 +28,7 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
    !store.scope?.startsWith("vanta-host-v1/")||!store.scope.endsWith("/"+networkId+"/"+generationId))
   throw Error("Current encrypted scoped deposit store required.");
  const namespace="family-kzg-deposits-v1/"+pool;
- const check=rows=>{if(!Array.isArray(rows)||rows.filter(r=>!terminal.has(r.phase)).length>MAX_ACTIVE||new Set(rows.map(r=>r.preparedId)).size!==rows.length)throw Error("Invalid deposit journal.");
+ const check=rows=>{if(!Array.isArray(rows)||rows.filter(r=>!terminal.has(r.phase)&&!r.everFinalized).length>MAX_ACTIVE||new Set(rows.map(r=>r.preparedId)).size!==rows.length)throw Error("Invalid deposit journal.");
   for(const r of rows){id(r.preparedId);id(r.quoteNonce);if(r.schema!=="vanta-family-kzg-deposit-v1"||
    r.networkId!==networkId||r.generationId!==generationId||r.pool!==pool||!allowed.has(r.phase))throw Error("Deposit journal scope mismatch.");}return rows;};
  const mutate=work=>store.transact(namespace,rows=>{
@@ -49,7 +50,7 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
   list:async()=>check(await store.read(namespace)),
   async reserve(record){id(record.preparedId);id(record.quoteNonce);
    await mutate(rows=>{if(rows.some(r=>r.preparedId===record.preparedId||r.quoteNonce===record.quoteNonce))throw Error("Deposit quote already reserved.");
-     if(rows.filter(r=>!terminal.has(r.phase)).length>=MAX_ACTIVE)throw Error("Pending deposit journal is full. Reconcile existing deposits before preparing another.");
+     if(rows.filter(r=>!terminal.has(r.phase)&&!r.everFinalized).length>=MAX_ACTIVE)throw Error("Pending deposit journal is full. Reconcile existing deposits before preparing another.");
     const next=[...rows,{...record,schema:"vanta-family-kzg-deposit-v1",networkId,generationId,pool,phase:"prepared",transactionHash:null}];check(next);
     return {next,result:undefined};});
    const got=await read(record.preparedId);if(JSON.stringify(got.plan)!==JSON.stringify(record.plan))throw Error("Deposit reservation readback differs.");return got;},

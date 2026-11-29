@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createFamilyDepositJournal} from '../fresh/family-deposit-journal.mjs';
 const id=n=>'0x'+n.toString(16).padStart(64,'0');
 const session={subjectId:'user',sessionId:'session',maximumSessionDebitAtomic:'300'};
-const record=n=>({preparedId:id(n),quoteNonce:id(n+10000),amountAtomic:'1',deadline:Math.floor(Date.now()/1000)+3600,session,transaction:{data:'0x1234'},transactionDigest:id(n+20000),preparedAtBlock:1,plan:{quote:{partnerFeeCap:'0'},ownedNote:{amount_units:'1',secret:'private'},encryptedOutputs:['0x1234']}});
+const record=n=>({preparedId:id(n),quoteNonce:id(n+10000),amountAtomic:'1',deadline:Math.floor(Date.now()/1000)+3600,session,transaction:{data:'0x1234'},transactionDigest:id(n+20000),preparedAtBlock:1,plan:{quote:{partnerFeeCap:'0',nonce:id(n+10000),epoch:1},rowStart:32,outputs:[id(n),id(n+1),id(n+2)],ownedNote:{amount_units:'1',secret:'private'},encryptedOutputs:['0x1234','0x5678','0x90ab']}});
 function fixture(){let rows=[];const store={scope:'vanta-host-v1/wallet/doge/current',read:async()=>structuredClone(rows),transact:async(_ns,update)=>{const change=update(structuredClone(rows));rows=structuredClone(change.next);return change.result;}};return createFamilyDepositJournal({store,networkId:'doge',generationId:'current',pool:'pool'});}
 test('more than 256 lifetime deposits retain history, nonce uniqueness and debit accounting',async()=>{
  const journal=fixture();

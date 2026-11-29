@@ -205,7 +205,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    if(authority.privateOutput)await reserve(input.preparedId,authority);
    live();return merge(await source.execute(input));
   },
-  async reconcile(input){if(input.preparedId.startsWith('swap_')){const record=(await records()).find(r=>r.sourceId===input.preparedId&&r.pool===output.pool);if(!record)fail('Recovered swap not found.');return orphanView(record,await settle(record.creditId,record.base,record.sourceId,record.sourceBlock));}return merge(await source.reconcile(input));},
+  async reconcile(input){if(input.preparedId.startsWith('swap_')){const record=(await records()).find(r=>(r.sourceId===input.preparedId||r.base?.preparedId===input.preparedId)&&r.pool===output.pool);if(!record)fail('Recovered swap not found.');return orphanView(record,await settle(record.creditId,record.base,record.sourceId,record.sourceBlock));}return merge(await source.reconcile(input));},
   async list({cached=false}={}){
    // Reading history never submits a return or waits for screening. Explicit
    // reconciliation owns settlement; cached reads use only encrypted journals.

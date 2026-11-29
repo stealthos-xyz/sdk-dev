@@ -259,7 +259,7 @@ export async function recoverFamilyCanonicalNotes({ provider, verificationProvid
       else { owned = await delivery.decrypt({ wallet, envelope: row.envelope, commitment: row.commitment }); openings.set(key,frozen(owned)); }
     }
     catch (error) {
-      if (!(error instanceof FamilyNoteDeliveryError) || !["INVALID_INPUT","DOMAIN_MISMATCH","OWNER_MISMATCH","CIPHERTEXT_REJECTED","NATIVE_NOTE_REJECTED"].includes(error.code)) throw error;
+      if (!(error instanceof FamilyNoteDeliveryError) || !["CIPHERTEXT_REJECTED","INVALID_DELIVERY"].includes(error.code)) throw error;
       // Encryption authenticates bytes to a public receiving key, not an
       // honest sender. A sender can deliberately encrypt an invalid opening.
       quarantined.push({ epoch: row.epoch, row: row.row, commitment: row.commitment,

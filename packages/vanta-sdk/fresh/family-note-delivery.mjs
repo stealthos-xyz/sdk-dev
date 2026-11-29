@@ -273,6 +273,9 @@ export function createFamilyNoteDelivery({ domain, engine }) {
         const verification = verifiedOwner(keys, note);
         const memo = note.nonspendable ? undefined : decodeMemoTrailer(json);
         return freeze({ note, verification, ...(memo ? {memo} : {}) });
+      } catch (error) {
+        if (clear && error instanceof FamilyNoteDeliveryError) fail("INVALID_DELIVERY");
+        throw error;
       } finally { keys.viewingPrivateKey.fill(0); clear?.fill(0); }
     },
   });
