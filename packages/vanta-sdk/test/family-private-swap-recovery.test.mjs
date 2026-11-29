@@ -28,17 +28,20 @@ test('source success remains pending; an interrupted output POST resumes exact b
   call:async tx=>{if(tx.to===gateway){const c=abi.parseTransaction({data:tx.data});return abi.encodeFunctionResult(c.name,c.name==='credits'?[credit.pool,credit.owner,credit.salt,20,claimed]:c.name==='poolCodeHash'?[id('pool-code')]:[implementation]);}
    const c=poolAbi.parseTransaction({data:tx.data});return poolAbi.encodeFunctionResult(c.name,c.name==='currentSource'?[0,33,1,2,3]:[id('fee-policy')]);}};
  const rows=new Map(),store={read:async key=>rows.get(key)||[],transact:async(key,fn)=>{const r=fn(rows.get(key)||[]);rows.set(key,r.next);return r.result;}};
+ const namespace='family-private-swap-outputs-v2/'+scope.gateway;
+ // A full legacy history cannot prevent a new credit reservation or recovery.
+ rows.set(namespace,Array.from({length:256},(_,i)=>({creditId:id('legacy'+i),generationId:scope.generationId,pool:sourcePool,phase:'finalized'})));
  const review=()=>({preparedId:'intent1',phase,operation:4,amountAtomic:'10',totalDebitAtomic:'12',transactionHash:sourceTx});
  const source={context:{pool:sourcePool},privateOutputRuntime:async()=>({resources,engine:{},rowKeys:async()=>[row0]}),
   quote:async input=>{route={operation:4,sourcePool,sourceAsset:ZeroAddress,payer:relayer,receiver:input.receiver,amount:10,minimumOutput:15,deadline:1500,nonce:id('source-nonce'),maximumDeliveryFee:0,...input.privateOutput};return{quoteId:'q'};},
-  privateOutputAuthority:async()=>({privateOutput:route,sourcePhase:phase,sourceBlock:1,route,outputAmountAtomic:'20'}),execute:async()=>review(),reconcile:async()=>review(),list:async()=>[review()],dispose(){},warmProofRuntime:async()=>{}};
+  privateOutputAuthority:async()=>({privateOutput:route,sourcePhase:phase,sourceBlock:1,route,outputAmountAtomic:'20'}),execute:async()=>{const creditId=familyRouteHash(scope.gateway,route);assert.equal(rows.get(namespace+'/credit/'+creditId)[0].phase,'reserved');return review();},reconcile:async()=>review(),list:async()=>[review()],dispose(){},warmProofRuntime:async()=>{}};
  const fetcher=async(url,options)=>{const op=new URL(url).pathname.split('/').pop(),body=JSON.parse(options.body);posts.push(op);
   if(op==='output-relayer')return Response.json({relayer});
   if(op==='output-status')return Response.json({transactionHash:null,state:'not-submitted'});
   calldata=body.calldata;if(!submitted){submitted=true;throw Error('Interrupted transport');}return Response.json({transactionHash:outputTx});};
  const host=await createPrivateSwapHost({source,walletController:{requireWallet:()=>wallet},store,provider,verificationProvider:provider,relayerUrl:'https://app.example.com',fetcher});
  await host.quote({});credit={pool,owner:route.owner,salt:route.salt};assert.equal(privateSwapOutputEscrow(scope,credit),route.receiver);
- assert.equal((await host.execute({})).phase,'included');assert.equal(posts.length,0);
+ assert.equal((await host.execute({preparedId:'intent1'})).phase,'included');assert.equal(posts.length,0);
  phase='finalized';
  const cached=await host.list({cached:true});assert.equal(cached.length,1);assert.equal(cached[0].phase,'private-output-pending');
  assert.equal(posts.length,0,'Reading saved history must not start screening or submit an output');
@@ -50,8 +53,9 @@ test('source success remains pending; an interrupted output POST resumes exact b
  const log=e.encodeEventLog(e.getEvent('CanonicalEncryptedNote'),[0,33,BigInt(note.commitment),keccak256(envelope),envelope]);
  transaction={data:calldata,to:gateway,from:relayer,chainId:6281971n,value:0n};receipt={status:1,blockNumber:10,blockHash:block.hash,logs:[{address:pool,...log}]};claimed=true;
  const complete=await host.reconcile({preparedId:'intent1'});assert.equal(complete.phase,'finalized');assert.equal(complete.outputAmountAtomic,'20');assert.equal(complete.outputTransactionHash,outputTx);
- const namespace='family-private-swap-outputs-v2/'+scope.gateway,savedRecords=rows.get(namespace);
- savedRecords[0].sourceId='swap_recovered';savedRecords[0].base={...savedRecords[0].base,preparedId:'swap_recovered'};
+ const savedRecords=rows.get(namespace),own=savedRecords.find(r=>r.creditId===familyRouteHash(scope.gateway,route));
+ assert.equal(savedRecords.length,257);assert.equal(own.calldata,undefined);assert.equal(own.phase,'finalized');
+ own.sourceId='swap_recovered';own.base={...own.base,preparedId:'swap_recovered'};
  const listed=await host.list();assert.equal(listed.length,1);assert.equal(listed[0].preparedId,'intent1');
  const authority=source.privateOutputAuthority;
  source.list=async()=>[review(),{...review(),preparedId:'public-swap',transactionHash:id('public-swap')}];

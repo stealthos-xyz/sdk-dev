@@ -27,8 +27,51 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   delivery=createFamilyNoteDelivery({domain,engine:funding.engine}),namespace='family-private-swap-outputs-v2/'+scope.gateway,pending=new Map();
  const primary=canonicalFamilyProvider(provider),secondary=canonicalFamilyProvider(verificationProvider),pair=fn=>primary===secondary?Promise.resolve(fn(primary)).then(v=>[v,v]):Promise.all([fn(primary),fn(secondary)]);
  const live=()=>{signal?.throwIfAborted();if(walletController.requireWallet()!==wallet)fail('Wallet changed or locked.');};
- const records=async()=>{const rows=await store.read(namespace);if(!Array.isArray(rows)||rows.length>256||rows.some(v=>v.generationId!==scope.generationId||!/^0x[0-9a-f]{64}$/u.test(v.creditId)))fail('Invalid encrypted settlement journal.');return rows;};
- const save=record=>store.transact(namespace,rows=>{const next=rows.filter(r=>r.creditId!==record.creditId);if(next.length>=256)fail('Settlement journal is full.');return {next:[...next,safe(record)],result:safe(record)};});
+ // Keep the existing namespace as a compact history index. Exact pending
+ // packets have independent durable credit keys, so a lifetime history count
+ // cannot block another credit's recovery. Existing records migrate lazily.
+ const validRecord=v=>v&&v.generationId===scope.generationId&&/^0x[0-9a-f]{64}$/u.test(v.creditId);
+ const validateIndex=rows=>{
+  if(!Array.isArray(rows)||rows.some(v=>!validRecord(v))||new Set(rows.map(v=>v.creditId)).size!==rows.length)fail('Invalid encrypted settlement journal.');
+  return rows;
+ };
+ const records=async()=>validateIndex(await store.read(namespace));
+ const creditKey=id=>namespace+'/credit/'+id;
+ const readCredit=async id=>{
+  const rows=await store.read(creditKey(id));
+  if(!Array.isArray(rows)||rows.length>1||rows.some(v=>!validRecord(v)||v.creditId!==id||!Number.isSafeInteger(v.revision)||v.revision<1))fail('Invalid encrypted credit journal.');
+  if(rows[0])return rows[0];
+  const legacy=(await records()).find(v=>v.creditId===id);
+  if(legacy?.revision!==undefined)fail('Saved credit packet is unavailable.');
+  return legacy;
+ };
+ const indexCredit=record=>store.transact(namespace,rows=>{
+  const list=validateIndex(rows),previous=list.find(r=>r.creditId===record.creditId);
+  if(previous?.revision>record.revision)return {next:list,result:undefined};
+  const {calldata,...summary}=record;
+  return {next:[...list.filter(r=>r.creditId!==record.creditId),summary],result:undefined};
+ });
+ const save=async(record,{requireIndex=false}={})=>{
+  if(!validRecord(record))fail('Invalid credit record.');
+  const saved=await store.transact(creditKey(record.creditId),rows=>{
+   if(!Array.isArray(rows)||rows.length>1||rows.some(v=>!validRecord(v)||v.creditId!==record.creditId))fail('Invalid credit journal.');
+   const current=rows[0];
+   if(current?.revision!==record.revision)fail('Credit journal changed; reconcile the saved packet.');
+   const next=safe({...record,revision:(current?.revision??0)+1});
+   return {next:[next],result:next};
+  });
+  // New source submission and discovery require the history index. An
+  // existing escrow credit must not be held hostage by a full history index.
+  if(requireIndex)await indexCredit(saved);else await indexCredit(saved).catch(()=>{});
+  return saved;
+ };
+ const reserve=async(preparedId,authority)=>{
+  const creditId=familyRouteHash(scope.gateway,authority.route),existing=await readCredit(creditId);
+  if(existing){
+   if(existing.sourceId!==preparedId||existing.pool!==output.pool)fail('Source swap reservation differs.');
+   if(existing.revision===undefined)await save(existing,{requireIndex:true});else await indexCredit(existing);
+  }else await save({creditId,sourceId:preparedId,generationId:scope.generationId,pool:output.pool,phase:'reserved'},{requireIndex:true});
+ };
  const read=async(to,iface,name,args,block)=>{
   const tx={to,data:iface.encodeFunctionData(name,args),blockTag:block.number};const [a,b]=await pair(p=>p.call(tx));
   live();if(a!==b)fail('Canonical contract reads disagree.');return iface.decodeFunctionResult(name,a);
@@ -65,7 +108,9 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    live();let block=await anchor();const credit=await creditAt(creditId,block);
    if(credit.pool!==output.pool||BigInt(credit.amount)<=0n)fail('The source swap has no destination credit.');
    const signer=await derivePrivateSwapOutputSigner(wallet,scope,credit);if(signer.owner!==credit.owner)fail('The output belongs to another private wallet.');
-   let record=(await records()).find(r=>r.creditId===creditId)??{creditId,sourceId,sourceBlock,generationId:scope.generationId,pool:output.pool,base,phase:'output-pending'};
+   let record=await readCredit(creditId)??{creditId,sourceId,sourceBlock,generationId:scope.generationId,pool:output.pool,base,phase:'output-pending'};
+    if(record.pool!==output.pool)fail('Saved output belongs to another pool.');
+    if(record.phase==='reserved')record={...record,base,sourceBlock,phase:'output-pending'};
    if(record.phase==='finalized')return record;
    const done=await confirm(record,credit,block);if(done?.phase==='finalized')return done;if(done)record=done;
    if(credit.claimed)fail('The destination credit was claimed without a recoverable canonical note.');
@@ -141,11 +186,12 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   const canonical=rows=>JSON.stringify(rows.map(l=>[l.blockHash,l.transactionHash,l.index,l.topics,l.data]));
   if(canonical(logs)!==canonical(other))fail('Output recovery events disagree.');
   for(const log of logs){if(log.removed)fail('Output recovery event was removed.');const e=abi.parseLog(log).args,creditId=e.creditId;
-   if((await records()).some(r=>r.creditId===creditId))continue;
+   const existing=await readCredit(creditId);
+   if(existing?.base){if(existing.revision!==undefined)await indexCredit(existing);continue;}
    const identity={pool:e.pool.toLowerCase(),owner:e.owner.toLowerCase(),salt:e.salt},signer=await derivePrivateSwapOutputSigner(wallet,scope,identity);
    if(signer.owner!==identity.owner||privateSwapOutputEscrow(scope,identity)!==e.escrow.toLowerCase())continue;
-   await save({creditId,generationId:scope.generationId,pool:output.pool,sourceBlock:log.blockNumber,phase:'output-pending',
-    sourceId:'swap_'+creditId.slice(2),base:await recoveredReview(log,e)});
+   await save({...existing,creditId,generationId:scope.generationId,pool:output.pool,sourceBlock:log.blockNumber,phase:'output-pending',
+    sourceId:existing?.sourceId??'swap_'+creditId.slice(2),base:await recoveredReview(log,e)},{requireIndex:true});
   }
   const at=await provider.getBlock(to);await store.transact(key,()=>({next:[{nextBlock:to+1,anchorBlock:to,blockHash:at.hash}],result:null}));
  }
@@ -154,7 +200,11 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    const salt=hexlify(randomBytes(32)),signer=await derivePrivateSwapOutputSigner(wallet,scope,{pool:output.pool,salt}),
    intent={outputPool:output.pool,owner:signer.owner,salt},receiver=privateSwapOutputEscrow(scope,{pool:output.pool,owner:signer.owner,salt});
    return {...await source.quote({...input,receiver,privateOutput:intent}),privateOutput:true,outputAsset:output.assetSymbol};},
-  async execute(input){return merge(await source.execute(input));},
+  async execute(input){
+   live();const authority=await source.privateOutputAuthority({preparedId:input.preparedId});
+   if(authority.privateOutput)await reserve(input.preparedId,authority);
+   live();return merge(await source.execute(input));
+  },
   async reconcile(input){if(input.preparedId.startsWith('swap_')){const record=(await records()).find(r=>r.sourceId===input.preparedId&&r.pool===output.pool);if(!record)fail('Recovered swap not found.');return orphanView(record,await settle(record.creditId,record.base,record.sourceId,record.sourceBlock));}return merge(await source.reconcile(input));},
   async list({cached=false}={}){
    // Reading history never submits a return or waits for screening. Explicit
@@ -167,7 +217,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
     result.push({...row,privateOutput:true,outputAsset:output.assetSymbol,outputDecimals:output.assetDecimals,
      phase:authority.sourcePhase==='finalized'?(record?.phase==='finalized'?'finalized':'private-output-pending'):row.phase,
      outputAmountAtomic:record?.outputAmountAtomic??authority.outputAmountAtomic,outputTransactionHash:record?.transactionHash??null});}
-   for(const record of known){if(record.pool!==output.pool||list.some(r=>r.preparedId===record.sourceId||r.transactionHash&&r.transactionHash===record.base?.transactionHash))continue;
+   for(const record of known){if(!record.base||record.pool!==output.pool||list.some(r=>r.preparedId===record.sourceId||r.transactionHash&&r.transactionHash===record.base?.transactionHash))continue;
     result.push(orphanView(record,record));}
    return result;}
 ,
