@@ -25,6 +25,9 @@ jobs:
         run: |
           npm run verify:release -- 0.4.65
           npm run verify:release -- 0.4.66
+          npm run verify:release -- 0.4.68
+      - name: Check partner release pins
+        run: node scripts/check-partner-release-pins.mjs --live
       - name: SDK regression and TypeScript tests
         run: npm test
       - name: Build package candidate

@@ -9,8 +9,10 @@ const quote = await wallet.quoteDeposit({amountAtomic, partnerHandle});
 // Display quote, including netAmountAtomic and fees; obtain explicit approval.
 const prepared = await wallet.prepareReviewedDeposit({quoteId: quote.quoteId});
 const sent = await wallet.executeDeposit({preparedId: prepared.preparedId});
-const state = await wallet.reconcileDeposit({preparedId: sent.preparedId, transactionHash: sent.transactionHash});
+const state = await wallet.reconcileDeposit({preparedId: sent.preparedId});
 ```
+
+Private-wallet reconciliation uses the journal's saved transaction hash. Do not retry an uncertain submission; reconcile the original preparation ID. Public payments retain their separate reconciliation API.
 
 The wrapper handles any required ERC20 approval inside prepareReviewedDeposit. A separately staged approveDepositAsset({quoteId}) is optional and must be approved against that same quote. Do not label the allowance as a deposit. Native deposit gas is paid by the connected public wallet.
 

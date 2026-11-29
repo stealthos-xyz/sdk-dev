@@ -34,8 +34,8 @@ export async function createReview(client, input) {
       quote = await client.quoteDeposit({amountAtomic, partnerHandle});
       execute = async () => {
         const p = await client.prepareReviewedDeposit({quoteId: quote.quoteId});
-        const s = await client.executeDeposit({preparedId: p.preparedId});
-        return client.reconcileDeposit({preparedId: p.preparedId, transactionHash: s.transactionHash});
+        await client.executeDeposit({preparedId: p.preparedId});
+        return client.reconcileDeposit({preparedId: p.preparedId});
       };
       break;
     case 'payment':

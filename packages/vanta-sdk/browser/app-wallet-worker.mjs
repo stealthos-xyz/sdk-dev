@@ -1078,9 +1078,9 @@ async function invoke(command, payload, history) {
         if (Object.keys(payload).sort().join() !== "amountAtomic,partnerHandle" || typeof payload.amountAtomic !== "string" || typeof payload.partnerHandle !== "string") fail2();
         return await depositHost[command](payload);
       }
-      if (command === "reconcileDeposit" && config.paymentRecipient) {
+      if (command === "reconcileDeposit") {
         if (Object.keys(payload).filter((k) => k !== "transactionHash").join() !== "preparedId" || typeof payload.preparedId !== "string" || payload.transactionHash !== void 0 && (typeof payload.transactionHash !== "string" || !/^0x[0-9a-f]{64}$/iu.test(payload.transactionHash))) fail2();
-        return await depositHost.reconcileDeposit(payload);
+        return await depositHost.reconcileDeposit(config.paymentRecipient ? payload : { preparedId: payload.preparedId });
       }
       if (Object.keys(payload).join() !== "preparedId" || typeof payload.preparedId !== "string") fail2();
       return await depositHost[command]({ preparedId: payload.preparedId });

@@ -1,4 +1,4 @@
-# Public API reference (0.4.66)
+# Public API reference (0.4.68)
 
 The type declarations are authoritative. Import from supported package exports, never private file paths.
 
@@ -20,4 +20,4 @@ All funded methods and readback methods are documented in [TRANSACTIONS.md](TRAN
 
 ## Developer API
 
-See [developer experience](DEVELOPER_EXPERIENCE.md) for the new public types, VANTA_ROUTE, normalized error/status helpers, lifecycle events and uniform reconcileTransaction entry point. These additions are available in the signed 0.4.66 archive.
+See [developer experience](DEVELOPER_EXPERIENCE.md) for the new public types, VANTA_ROUTE, normalized error/status helpers, lifecycle events and uniform reconcileTransaction entry point. These additions are available in the signed 0.4.68 archive.

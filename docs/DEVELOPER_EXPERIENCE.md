@@ -1,6 +1,6 @@
-# Developer experience (signed SDK 0.4.66)
+# Developer experience (signed SDK 0.4.68)
 
-**Status: signed and activated on DogeOS Chikyu testnet, 25 November 2026.** Use the [signed release](../releases/0.4.66/publication.json) and matching registered configuration. Do not use a 0.4.65 configuration with the 0.4.66 package.
+**Status: signed and activated on DogeOS Chikyu testnet, 28 November 2026.** Use the [signed release](../releases/0.4.68/publication.json) and matching registered configuration. Do not use an older configuration with the current package.
 
 ## Simpler onboarding
 
@@ -28,4 +28,4 @@ For enhanced claims and bridge/private swap outputs, completion requires the res
 - [React reference](../examples/react/) demonstrates wallet lifecycle and reviewed deposit. Reuse its client component in Next.js; [framework notes](FRAMEWORKS.md) explain the browser boundary.
 - [Security policy](../SECURITY.md), [licensing status](../LICENSING.md) and [release procedure](RELEASE_PROCESS.md).
 
-The historical signed 0.4.65 release remains intact. 0.4.66 additionally includes FYEO-related wallet credential and nonce reconciliation changes. Private-wallet passwordless unlock is disabled; the public-payment journal remains separate. The activated software release preserves the existing ceremony, proof bindings and deployed contract graph. A separate new contract deployment is required for contract-side remediation. Reference apps and CI are non-funded qualification; each partner must complete its own live registered-origin testnet acceptance.
+The historical signed 0.4.65 release remains intact. The current release includes the FYEO-related wallet credential and nonce reconciliation changes introduced in 0.4.66. Private-wallet passwordless unlock is disabled; the public-payment journal remains separate. The activated software release preserves the existing ceremony, proof bindings and deployed contract graph. A separate new contract deployment is required for contract-side remediation. Reference apps and CI are non-funded qualification; each partner must complete its own live registered-origin testnet acceptance.
