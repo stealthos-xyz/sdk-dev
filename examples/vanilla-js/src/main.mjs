@@ -47,7 +47,7 @@ async function connect(nextMode) {
   const response = await fetch('/stealthos-partner-config.json', {cache:'no-store', redirect:'error'});
   if (!response.ok) throw new Error('Download your portal configuration.');
   configuration = await response.json();
-  if (configuration.sdkVersion !== STEALTHOS_SDK_VERSION || !/^eip155:[1-9][0-9]*$/.test(configuration.networkId) || !configuration.verificationRpcUrl) throw new Error('Use matching signed configuration and independent RPC.');
+  if (configuration.sdkVersion !== STEALTHOS_SDK_VERSION || !/^eip155:[1-9][0-9]*$/.test(configuration.networkId) || !configuration.verificationRpcUrl) throw new Error('Use matching signed configuration and fallback RPC.');
   if (BigInt(await provider.request({method:'eth_chainId'})) !== BigInt(configuration.networkId.split(':')[1])) throw new Error('Switch your wallet to the configured network.');
   const onLocked = () => {
     if (revision !== epoch) return;

@@ -29,7 +29,7 @@ export function WalletPanel({provider}){
   const response=await fetch('/stealthos-partner-config.json',{cache:'no-store',redirect:'error'});
   if(!response.ok)throw Error('Partner configuration unavailable.');
   const configuration=await response.json();
-  if(configuration.sdkVersion!==STEALTHOS_SDK_VERSION||!/^eip155:[1-9][0-9]*$/.test(configuration.networkId)||!configuration.verificationRpcUrl)throw Error('Use matching signed configuration and independent RPC.');
+  if(configuration.sdkVersion!==STEALTHOS_SDK_VERSION||!/^eip155:[1-9][0-9]*$/.test(configuration.networkId)||!configuration.verificationRpcUrl)throw Error('Use matching signed configuration and fallback RPC.');
   if(BigInt(await provider.request({method:'eth_chainId'}))!==BigInt(configuration.networkId.split(':')[1]))throw Error('Switch to configured network.');
   const opened=await openStealthOSPartnerApp({configuration,provider,workerUrl:'/stealthos/app-wallet-worker.mjs',onLocked:()=>{
    if(stamp!==epoch.current)return;const old=client.current;client.current=null;epoch.current++;
@@ -61,8 +61,8 @@ export function WalletPanel({provider}){
   const q=quote,w=current(stamp);clearReview();
   setMessage('Preparing reviewed deposit. Keep this page open.');
   const p=await w.prepareReviewedDeposit({quoteId:q.quoteId});current(stamp);
-  const sent=await w.executeDeposit({preparedId:p.preparedId});current(stamp);
-  const state=await w.reconcileDeposit({preparedId:p.preparedId,transactionHash:sent.transactionHash});current(stamp);
+  await w.executeDeposit({preparedId:p.preparedId});current(stamp);
+  const state=await w.reconcileDeposit({preparedId:p.preparedId});current(stamp);
   setHistory([{preparedId:state.preparedId,phase:state.phase,transactionHash:state.transactionHash}]);setMessage('Latest SDK response. Check finality; reconcile if pending.');
  });
  const readHistory=()=>run(async stamp=>{

@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@stealthos/vanta-sdk": "https://stealthos.xyz/ceremony/dogeos/kzg-live-001/api/release/artifacts/objects/27b20569f7fafcb6700bbc6ad6f2aa157651184ffbd46d4f11d5f8c13f649d97.tgz"
+    "@stealthos/vanta-sdk": "https://stealthos.xyz/ceremony/dogeos/kzg-live-001/api/release/artifacts/objects/e515ecc4ac35bb07cc5eee7dd8198493a63412dba85a1b73e267df4241e47d33.tgz"
   },
   "devDependencies": {
     "esbuild": "0.25.12"

@@ -1,6 +1,6 @@
 # Partner integration guide
 
-**SDK 0.4.66 · DogeOS Chikyu testnet (6281971) · 25 November 2026**
+**SDK 0.4.68 · DogeOS Chikyu testnet (6281971) · 28 November 2026**
 
 This is the repository-level integration guide for the current signed release. The [audit report and findings](audit/README.md) are available separately. Partners integrate with the registered StealthOS service and existing signed pools; they do not need to run a ceremony, deploy their own pools, expose service signing keys, or host private wallet credentials.
 
@@ -9,19 +9,19 @@ For a shareable partner onboarding guide and reference app, see [partner impleme
 ## 1. Register the partner application
 
 1. Open the [partner portal](https://partners.stealthos.xyz). Register the partner handle, supported assets, applicable partner fees and each exact HTTPS app origin.
-2. Download the application's public configuration for the current signed release. Confirm `sdkVersion` is `0.4.66`, `networkId` is `eip155:6281971` and the generation matches the [signed publication](../releases/0.4.66/publication.json).
+2. Download the application's public configuration for the current signed release. Confirm `sdkVersion` is `0.4.68`, `networkId` is `eip155:6281971` and the generation matches the [signed publication](../releases/0.4.68/publication.json).
 3. Serve that configuration, for example at `/stealthos-partner-config.json`, on the registered application origin. Do not substitute another partner's handle, configuration or generation.
-4. Supply primary and verification HTTPS RPC URLs with distinct origins for independent endpoint verification. Legacy single-endpoint configuration does not provide independent verification. Do not include credentials in publicly served RPC URLs.
+4. Supply primary and fallback HTTPS RPC URLs with distinct origins. The `verificationRpcUrl` field configures fallback, not independent verification. Do not include credentials in publicly served RPC URLs.
 5. Enable only assets and routes present in the signed configuration. A newly enabled asset requires its partner registration transaction; hiding an asset does not remove historical recovery rights.
 
 ## 2. Install and verify
 
 ```sh
-npm install --save-exact https://stealthos.xyz/ceremony/dogeos/kzg-live-001/api/release/artifacts/objects/27b20569f7fafcb6700bbc6ad6f2aa157651184ffbd46d4f11d5f8c13f649d97.tgz
+npm install --save-exact https://stealthos.xyz/ceremony/dogeos/kzg-live-001/api/release/artifacts/objects/e515ecc4ac35bb07cc5eee7dd8198493a63412dba85a1b73e267df4241e47d33.tgz
 npm install --save-dev esbuild
 ```
 
-Commit the lockfile. The identical signed archive is [available from the immutable release URL](https://stealthos.xyz/ceremony/dogeos/kzg-live-001/api/release/artifacts/objects/27b20569f7fafcb6700bbc6ad6f2aa157651184ffbd46d4f11d5f8c13f649d97.tgz); its SHA-256 is `27b20569f7fafcb6700bbc6ad6f2aa157651184ffbd46d4f11d5f8c13f649d97` (1,667,080 bytes). For source verification, clone the SDK repository, use Node 24.14.1/npm 11.11.0, run `npm ci` and `npm run verify:release -- 0.4.66`. This checks the publication signature, archive digest and reproducible package.
+Commit the lockfile. The identical signed archive is [available from the immutable release URL](https://stealthos.xyz/ceremony/dogeos/kzg-live-001/api/release/artifacts/objects/e515ecc4ac35bb07cc5eee7dd8198493a63412dba85a1b73e267df4241e47d33.tgz); its SHA-256 is `e515ecc4ac35bb07cc5eee7dd8198493a63412dba85a1b73e267df4241e47d33` (1,671,595 bytes). For source verification, clone the SDK repository, use Node 24.14.1/npm 11.11.0, run `npm ci` and `npm run verify:release -- 0.4.68`. This checks the publication signature, archive digest and reproducible package.
 
 Use ESM imports. No CommonJS wrapper or private entry point is required.
 
@@ -57,7 +57,7 @@ Pass the selected wallet connector's EIP-1193 provider, not a guessed injected p
 | Create | `createPrivateWallet({password, confirmRecoveryPhrase})` |
 | Restore | `restoreWallet({password, phrase})` |
 | Existing local wallet | `restoreWallet({password})` |
-| Password protection | `getPasswordSettings()`; 0.4.66 requires passwords for private wallets |
+| Password protection | `getPasswordSettings()`; 0.4.68 requires passwords for private wallets |
 | Asset selection | `selectAsset(asset)` |
 | Immediate balance display | `getCachedBalance()` (display only) |
 | Verified notes and history | `recoverNotes()` |
@@ -65,7 +65,7 @@ Pass the selected wallet connector's EIP-1193 provider, not a guessed injected p
 | Handle lookup and claim | `handleAvailable`, `claimHandle`, `currentHandle`, `findHandle`, `resolveHandle` |
 | Lock or tear down | `lockWallet()`, `dispose()` |
 
-Do not offer passwordless unlock. `unlockRememberedWallet()` and `setPasswordRequirement(false)` are legacy compatibility methods that cannot enable remembered private-wallet access in 0.4.66. Existing encrypted records are retained; unlock with the password or use the recovery phrase. The create callback displays the phrase locally and returns a boolean only after the user confirms its safe storage. Never log, upload or include passwords, phrases, witnesses or private memo plaintext in analytics, support tickets, URLs or server-side application state. Keep wallet controls local. Use the exact asset decimals and integer atomic-unit strings for all values; do not convert them to floating point. Treat cached balances as display projections, not authorization to spend, and allow canonical recovery to finish. Reopen or lock the client when the connected account/network changes.
+Do not offer passwordless unlock. `unlockRememberedWallet()` and `setPasswordRequirement(false)` are legacy compatibility methods that cannot enable remembered private-wallet access in 0.4.68. Existing encrypted records are retained; unlock with the password or use the recovery phrase. The create callback displays the phrase locally and returns a boolean only after the user confirms its safe storage. Never log, upload or include passwords, phrases, witnesses or private memo plaintext in analytics, support tickets, URLs or server-side application state. Keep wallet controls local. Use the exact asset decimals and integer atomic-unit strings for all values; do not convert them to floating point. Treat cached balances as display projections, not authorization to spend, and allow canonical recovery to finish. Reopen or lock the client when the connected account/network changes.
 
 The SDK warms public proving artifacts without blocking the wallet home screen and verifies their hashes. Retain the normal approval and expiry checks even when a proof or balance is warm.
 
@@ -91,7 +91,6 @@ export async function submitReviewedDeposit(wallet, quoteId) {
   const submitted = await wallet.executeDeposit({preparedId: prepared.preparedId});
   return wallet.reconcileDeposit({
     preparedId: submitted.preparedId,
-    transactionHash: submitted.transactionHash,
   });
 }
 ```
@@ -100,7 +99,7 @@ An ERC20 approval is not a deposit. Reconcile the result and pending history rat
 
 | Operation | Fee review | Preparation | Execution and reconciliation |
 | --- | --- | --- | --- |
-| Direct deposit | `quoteDeposit({amountAtomic, partnerHandle})` | `prepareReviewedDeposit({quoteId})` | `executeDeposit({preparedId})`, `reconcileDeposit({preparedId, transactionHash?})` |
+| Direct deposit | `quoteDeposit({amountAtomic, partnerHandle})` | `prepareReviewedDeposit({quoteId})` | `executeDeposit({preparedId})`, `reconcileDeposit({preparedId})` |
 | Private send | `quotePrivateSend({recipient, amountAtomic, partnerHandle})` | `prepareReviewedPrivateSend({quoteId, memo?})` | `executePrivateSend({preparedId})`, `reconcilePrivateSend({preparedId})` |
 | Public withdrawal | `quoteWithdrawal({amountAtomic, destination, enhanced:false, partnerHandle})` | `prepareReviewedWithdrawal({quoteId})` | `authorizeWithdrawal({intentId, enhanced:false})`, `monitorWithdrawal({transactionId, enhanced:false})` |
 | Enhanced withdrawal | Same withdrawal quote with `enhanced:true` | `prepareReviewedWithdrawal({quoteId})` | `authorizeWithdrawal({intentId, enhanced:true})`, `monitorWithdrawal({transactionId, enhanced:true})` |

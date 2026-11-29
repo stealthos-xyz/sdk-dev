@@ -22,6 +22,8 @@ for (const kind of ['deposit','payment','private','withdrawal','enhanced','batch
     assert.ok(calls.every(([name])=>name.startsWith('quote')));
     await assert.rejects(r.submit(false)); const result=await r.submit(true);assert.ok(result);
     await assert.rejects(r.submit(true));
+    if(kind==='deposit') assert.deepEqual(calls.at(-1),['reconcileDeposit',{preparedId:'p'}]);
+    if(kind==='payment') assert.deepEqual(calls.at(-1),['reconcilePayment',{preparedId:'p',transactionHash:'h'}]);
     if(kind==='withdrawal'||kind==='enhanced') assert.deepEqual(calls.at(-1),['monitorWithdrawal',{transactionId:enhanced?'t':'p',enhanced}]);
     if(kind==='swap'||kind==='bridge') assert.equal(calls.at(-1)[1].operation,op);
   });
