@@ -21,13 +21,13 @@ test('plain SDK deposit checks retain their precise reason; private payloads and
 });
 
 import {createFamilyDepositJournal} from '../fresh/family-deposit-journal.mjs';
-test('a definite insufficient-funds rejection survives the browser boundary without exposing RPC data',()=>{
+test('a post-dispatch insufficient-funds report stays uncertain without exposing RPC data',()=>{
  const rejected={code:-32603,data:{originalError:{code:-32000,message:'insufficient funds for gas * price + value: have 100 want 101'}}};
- assert.equal(depositWalletSubmissionCode(rejected),'INSUFFICIENT_FUNDS');
- assert.equal(depositWalletSubmissionCode({code:4001}),'USER_REJECTED');
+ assert.equal(depositWalletSubmissionCode(rejected),undefined);
+ assert.equal(depositWalletSubmissionCode({code:4001}),undefined);
  for(const error of [{code:-32000,message:'already known'},{code:-32000,message:'balance unavailable'},{code:'TIMEOUT'},{code:-32603,message:'insufficient funds'}])
   assert.equal(depositWalletSubmissionCode(error),undefined);
- const sanitized=depositFailure({code:depositWalletSubmissionCode(rejected)},'Wallet submission');
+ const sanitized=depositFailure(uncertainDepositSubmission(rejected),'Wallet submission');
  assert.match(readDepositFailure(publicDepositFailure(sanitized)).message,/network fee/);
  assert.ok(!sanitized.message.includes('have 100'));
 });
@@ -61,15 +61,31 @@ test('only an armed, hashless deposit can become a definitive wallet gas failure
 test('only definite wallet rejections become terminal; conflicting and ambiguous outcomes remain pending',()=>{
  const txHash='0x'+'a'.repeat(64);
  for(const e of [{code:4001},{code:-32603,data:{originalError:{code:4001}}},{code:'ACTION_REJECTED',reason:'rejected'}])
-  assert.equal(depositWalletSubmissionCode(e),'USER_REJECTED');
+  assert.equal(depositWalletSubmissionCode(e),undefined);
  assert.equal(depositWalletSubmissionCode({code:'WALLET_SUBMISSION_REJECTED'}),'WALLET_SUBMISSION_REJECTED');
  for(const e of [{code:4001,transactionHash:txHash},{code:-32603,error:{code:4001},receipt:{hash:txHash}},{code:'TIMEOUT',message:'broadcast timed out',cause:{code:4001}},{code:4001,cause:{code:'INSUFFICIENT_FUNDS'}},{code:-32002},{code:4900},{code:-32602}])
   assert.equal(depositWalletSubmissionCode(e),undefined);
+ assert.equal(depositWalletSubmissionCode({code:'WALLET_SUBMISSION_REJECTED'},false),undefined);
  const failure=depositFailure(uncertainDepositSubmission({code:'TIMEOUT',data:{private:'not forwarded'}}),'Wallet submission');
  assert.equal(failure.code,'AUTHORIZATION_UNCERTAIN');
  assert.match(readDepositFailure(publicDepositFailure(failure)).message,/timed out/);
  assert.ok(!failure.message.includes('not forwarded'));
  assert.match(depositFailure({code:'USER_REJECTED'},'Wallet submission').message,/cancelled/);
+});
+test('the session releases a prior debit only while its terminal chain evidence remains canonical',async()=>{
+ const id=n=>'0x'+n.toString(16).padStart(64,'0');let rows=[];
+ const store={scope:'vanta-host-v1/wallet/doge/current',read:async()=>rows,transact:async(_,fn)=>{const result=fn(rows);rows=result.next;return result.result;}};
+ const journal=createFamilyDepositJournal({store,networkId:'doge',generationId:'current',pool:'pool'});
+ const session={subjectId:'payer',sessionId:'browser',maximumSessionDebitAtomic:'100'};
+ for(const i of [1,2])await journal.reserve({preparedId:id(i),quoteNonce:id(10+i),session,amountAtomic:'100',deadline:Math.floor(Date.now()/1000)+600,plan:{}});
+ await journal.arm(id(1),session);
+ assert.equal(depositWalletSubmissionCode({code:4001},false),undefined);
+ await assert.rejects(journal.arm(id(2),session),/budget/);
+ const checkpoint={number:7,hash:id(99)};
+ await journal.markReconciled(await journal.read(id(1)),'expired-unused',undefined,checkpoint);
+ await assert.rejects(journal.arm(id(2),session,async()=>false),/budget/);
+ await journal.arm(id(2),session,async anchor=>anchor.hash===checkpoint.hash);
+ assert.equal((await journal.read(id(2))).phase,'broadcast-uncertain');
 });
 test('cancelled and pre-dispatch rejections settle only hashless armed journal rows',async()=>{
  const id=n=>'0x'+n.toString(16).padStart(64,'0');let rows=[];

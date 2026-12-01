@@ -27,8 +27,51 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   delivery=createFamilyNoteDelivery({domain,engine:funding.engine}),namespace='family-private-swap-outputs-v2/'+scope.gateway,pending=new Map();
  const primary=canonicalFamilyProvider(provider),secondary=canonicalFamilyProvider(verificationProvider),pair=fn=>primary===secondary?Promise.resolve(fn(primary)).then(v=>[v,v]):Promise.all([fn(primary),fn(secondary)]);
  const live=()=>{signal?.throwIfAborted();if(walletController.requireWallet()!==wallet)fail('Wallet changed or locked.');};
- const records=async()=>{const rows=await store.read(namespace);if(!Array.isArray(rows)||rows.length>256||rows.some(v=>v.generationId!==scope.generationId||!/^0x[0-9a-f]{64}$/u.test(v.creditId)))fail('Invalid encrypted settlement journal.');return rows;};
- const save=record=>store.transact(namespace,rows=>{const next=rows.filter(r=>r.creditId!==record.creditId);if(next.length>=256)fail('Settlement journal is full.');return {next:[...next,safe(record)],result:safe(record)};});
+ // Keep the existing namespace as a compact history index. Exact pending
+ // packets have independent durable credit keys, so a lifetime history count
+ // cannot block another credit's recovery. Existing records migrate lazily.
+ const validRecord=v=>v&&v.generationId===scope.generationId&&/^0x[0-9a-f]{64}$/u.test(v.creditId);
+ const validateIndex=rows=>{
+  if(!Array.isArray(rows)||rows.some(v=>!validRecord(v))||new Set(rows.map(v=>v.creditId)).size!==rows.length)fail('Invalid encrypted settlement journal.');
+  return rows;
+ };
+ const records=async()=>validateIndex(await store.read(namespace));
+ const creditKey=id=>namespace+'/credit/'+id;
+ const readCredit=async id=>{
+  const rows=await store.read(creditKey(id));
+  if(!Array.isArray(rows)||rows.length>1||rows.some(v=>!validRecord(v)||v.creditId!==id||!Number.isSafeInteger(v.revision)||v.revision<1))fail('Invalid encrypted credit journal.');
+  if(rows[0])return rows[0];
+  const legacy=(await records()).find(v=>v.creditId===id);
+  if(legacy?.revision!==undefined)fail('Saved credit packet is unavailable.');
+  return legacy;
+ };
+ const indexCredit=record=>store.transact(namespace,rows=>{
+  const list=validateIndex(rows),previous=list.find(r=>r.creditId===record.creditId);
+  if(previous?.revision>record.revision)return {next:list,result:undefined};
+  const {calldata,...summary}=record;
+  return {next:[...list.filter(r=>r.creditId!==record.creditId),summary],result:undefined};
+ });
+ const save=async(record,{requireIndex=false}={})=>{
+  if(!validRecord(record))fail('Invalid credit record.');
+  const saved=await store.transact(creditKey(record.creditId),rows=>{
+   if(!Array.isArray(rows)||rows.length>1||rows.some(v=>!validRecord(v)||v.creditId!==record.creditId))fail('Invalid credit journal.');
+   const current=rows[0];
+   if(current?.revision!==record.revision)fail('Credit journal changed; reconcile the saved packet.');
+   const next=safe({...record,revision:(current?.revision??0)+1});
+   return {next:[next],result:next};
+  });
+  // New source submission and discovery require the history index. An
+  // existing escrow credit must not be held hostage by a full history index.
+  if(requireIndex)await indexCredit(saved);else await indexCredit(saved).catch(()=>{});
+  return saved;
+ };
+ const reserve=async(preparedId,authority)=>{
+  const creditId=familyRouteHash(scope.gateway,authority.route),existing=await readCredit(creditId);
+  if(existing){
+   if(existing.sourceId!==preparedId||existing.pool!==output.pool)fail('Source swap reservation differs.');
+   if(existing.revision===undefined)await save(existing,{requireIndex:true});else await indexCredit(existing);
+  }else await save({creditId,sourceId:preparedId,generationId:scope.generationId,pool:output.pool,phase:'reserved'},{requireIndex:true});
+ };
  const read=async(to,iface,name,args,block)=>{
   const tx={to,data:iface.encodeFunctionData(name,args),blockTag:block.number};const [a,b]=await pair(p=>p.call(tx));
   live();if(a!==b)fail('Canonical contract reads disagree.');return iface.decodeFunctionResult(name,a);
@@ -48,8 +91,9 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   if(!a||!b||a.blockNumber>block.number)return null;
   if(a.blockHash!==b.blockHash||a.status!==b.status||!tx||!tx2||tx.data!==tx2.data||tx.to?.toLowerCase()!==scope.gateway||
    tx2.to?.toLowerCase()!==scope.gateway||tx.chainId!==BigInt(domain.chainId)||tx2.chainId!==BigInt(domain.chainId)||tx.value!==0n||tx2.value!==0n)fail('Output transaction differs.');
-  const at=await provider.getBlock(a.blockNumber);if(at?.hash!==a.blockHash)fail('Output transaction is not canonical.');
+  const at=await pair(p=>p.getBlock(a.blockNumber));if(!a.blockHash||a.blockNumber!==b.blockNumber||at.some(v=>v?.hash!==a.blockHash))fail('Output transaction is not canonical.');
   if(a.status!==1)return save({...record,phase:'output-retryable',transactionHash:undefined,calldata:undefined});
+  if(!credit.claimed)return null;
   const claim=inspectPrivateSwapOutputClaim(scope,tx.data,credit);if(tx.from?.toLowerCase()!==claim.relayer.toLowerCase()||tx2.from?.toLowerCase()!==claim.relayer.toLowerCase()||claim.creditId!==record.creditId||claim.reimbursement!==0n||
    (record.calldata&&tx.data!==record.calldata))fail('The output claim differs from the approved settlement.');
   const q=claim.q,cm=claim.deposit.args[1][0],envelope=claim.deposit.args[2][0];
@@ -57,7 +101,24 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   const aa=match(a),bb=match(b);if(aa.length!==1||bb.length!==1||aa[0].data!==bb[0].data||JSON.stringify(aa[0].topics)!==JSON.stringify(bb[0].topics))fail('The destination note is missing.');
   const emitted=events.parseLog(aa[0]).args;if(emitted.commitment!==cm||emitted.epoch!==q.epoch||emitted.envelopeHash!==keccak256(envelope)||emitted.encryptedEnvelope!==envelope)fail('The destination note differs.');
   const owned=await delivery.decrypt({wallet,envelope,commitment:'0x'+cm.toString(16).padStart(64,'0')});if(!owned||BigInt(owned.note.amount_units)!==q.gross)fail('The destination note cannot be recovered by this wallet.');
-  return save({...record,phase:'finalized',transactionHash:hash,outputAmountAtomic:q.gross.toString(),confirmedBlock:a.blockNumber});
+  if((await pair(p=>p.getBlock(block.number))).some(v=>v?.hash!==block.hash))fail('Output confirmation block changed.');
+  live();return save({...record,phase:'finalized',transactionHash:hash,outputAmountAtomic:q.gross.toString(),confirmedBlock:a.blockNumber,confirmedBlockHash:a.blockHash});
+ }
+ async function refreshFinal(record,credit,block){
+  if(credit.claimed&&record.confirmedBlockHash&&record.confirmedBlock<=block.number){
+   const blocks=await pair(p=>p.getBlock(record.confirmedBlock));
+   if(blocks.every(value=>value?.hash===record.confirmedBlockHash))return record;
+  }
+  const reopened={...record,phase:'output-pending',transactionHash:undefined,outputAmountAtomic:undefined,confirmedBlock:undefined,confirmedBlockHash:undefined};
+  if(credit.claimed){
+   const current=record.transactionHash&&await pair(p=>p.getTransactionReceipt(record.transactionHash));
+   const receipt=current?.[0];
+   const canonical=receipt&&receipt.blockNumber<=block.number&&current[1]?.blockHash===receipt.blockHash&&
+    (await pair(p=>p.getBlock(receipt.blockNumber))).every(at=>at?.hash===receipt.blockHash);
+   const verified=await confirm(canonical?record:reopened,credit,block);
+   if(verified)return verified;
+  }
+  return save(reopened);
  }
  async function settle(creditId,base,sourceId,sourceBlock){
   if(pending.has(creditId))return pending.get(creditId);
@@ -65,8 +126,10 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    live();let block=await anchor();const credit=await creditAt(creditId,block);
    if(credit.pool!==output.pool||BigInt(credit.amount)<=0n)fail('The source swap has no destination credit.');
    const signer=await derivePrivateSwapOutputSigner(wallet,scope,credit);if(signer.owner!==credit.owner)fail('The output belongs to another private wallet.');
-   let record=(await records()).find(r=>r.creditId===creditId)??{creditId,sourceId,sourceBlock,generationId:scope.generationId,pool:output.pool,base,phase:'output-pending'};
-   if(record.phase==='finalized')return record;
+   let record=await readCredit(creditId)??{creditId,sourceId,sourceBlock,generationId:scope.generationId,pool:output.pool,base,phase:'output-pending'};
+    if(record.pool!==output.pool)fail('Saved output belongs to another pool.');
+    if(record.phase==='reserved')record={...record,base,sourceBlock,phase:'output-pending'};
+   if(record.phase==='finalized')return refreshFinal(record,credit,block);
    const done=await confirm(record,credit,block);if(done?.phase==='finalized')return done;if(done)record=done;
    if(credit.claimed)fail('The destination credit was claimed without a recoverable canonical note.');
    if(record.calldata){const status=await post('output-status',{calldata:record.calldata});
@@ -141,11 +204,12 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   const canonical=rows=>JSON.stringify(rows.map(l=>[l.blockHash,l.transactionHash,l.index,l.topics,l.data]));
   if(canonical(logs)!==canonical(other))fail('Output recovery events disagree.');
   for(const log of logs){if(log.removed)fail('Output recovery event was removed.');const e=abi.parseLog(log).args,creditId=e.creditId;
-   if((await records()).some(r=>r.creditId===creditId))continue;
+   const existing=await readCredit(creditId);
+   if(existing?.base){if(existing.revision!==undefined)await indexCredit(existing);continue;}
    const identity={pool:e.pool.toLowerCase(),owner:e.owner.toLowerCase(),salt:e.salt},signer=await derivePrivateSwapOutputSigner(wallet,scope,identity);
    if(signer.owner!==identity.owner||privateSwapOutputEscrow(scope,identity)!==e.escrow.toLowerCase())continue;
-   await save({creditId,generationId:scope.generationId,pool:output.pool,sourceBlock:log.blockNumber,phase:'output-pending',
-    sourceId:'swap_'+creditId.slice(2),base:await recoveredReview(log,e)});
+   await save({...existing,creditId,generationId:scope.generationId,pool:output.pool,sourceBlock:log.blockNumber,phase:'output-pending',
+    sourceId:existing?.sourceId??'swap_'+creditId.slice(2),base:await recoveredReview(log,e)},{requireIndex:true});
   }
   const at=await provider.getBlock(to);await store.transact(key,()=>({next:[{nextBlock:to+1,anchorBlock:to,blockHash:at.hash}],result:null}));
  }
@@ -154,20 +218,34 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    const salt=hexlify(randomBytes(32)),signer=await derivePrivateSwapOutputSigner(wallet,scope,{pool:output.pool,salt}),
    intent={outputPool:output.pool,owner:signer.owner,salt},receiver=privateSwapOutputEscrow(scope,{pool:output.pool,owner:signer.owner,salt});
    return {...await source.quote({...input,receiver,privateOutput:intent}),privateOutput:true,outputAsset:output.assetSymbol};},
-  async execute(input){return merge(await source.execute(input));},
-  async reconcile(input){if(input.preparedId.startsWith('swap_')){const record=(await records()).find(r=>r.sourceId===input.preparedId&&r.pool===output.pool);if(!record)fail('Recovered swap not found.');return orphanView(record,await settle(record.creditId,record.base,record.sourceId,record.sourceBlock));}return merge(await source.reconcile(input));},
+  async execute(input){
+   live();const authority=await source.privateOutputAuthority({preparedId:input.preparedId});
+   if(authority.privateOutput)await reserve(input.preparedId,authority);
+   live();return merge(await source.execute(input));
+  },
+  async reconcile(input){if(input.preparedId.startsWith('swap_')){const record=(await records()).find(r=>(r.sourceId===input.preparedId||r.base?.preparedId===input.preparedId)&&r.pool===output.pool);if(!record)fail('Recovered swap not found.');return orphanView(record,await settle(record.creditId,record.base,record.sourceId,record.sourceBlock));}return merge(await source.reconcile(input));},
   async list({cached=false}={}){
    // Reading history never submits a return or waits for screening. Explicit
    // reconciliation owns settlement; cached reads use only encrypted journals.
    if(!cached)await discover();
-   const list=await source.list(),known=await records(),result=[];
+   const list=await source.list({cached}),known=await records(),result=[];
+   if(!cached){
+    const finals=known.filter(record=>record.pool===output.pool&&record.base&&record.phase==='finalized');
+    if(finals.length){
+     const block=await anchor();
+     for(const summary of finals){
+      const record=await readCredit(summary.creditId);
+      known[known.indexOf(summary)]=record.phase==='finalized'?await refreshFinal(record,await creditAt(record.creditId,block),block):record;
+     }
+    }
+   }
    for(const row of list){const authority=await source.privateOutputAuthority({preparedId:row.preparedId});
     if(!authority.privateOutput){result.push(row);continue;}
     const record=known.find(r=>r.creditId===familyRouteHash(scope.gateway,authority.route));
     result.push({...row,privateOutput:true,outputAsset:output.assetSymbol,outputDecimals:output.assetDecimals,
      phase:authority.sourcePhase==='finalized'?(record?.phase==='finalized'?'finalized':'private-output-pending'):row.phase,
      outputAmountAtomic:record?.outputAmountAtomic??authority.outputAmountAtomic,outputTransactionHash:record?.transactionHash??null});}
-   for(const record of known){if(record.pool!==output.pool||list.some(r=>r.preparedId===record.sourceId||r.transactionHash&&r.transactionHash===record.base?.transactionHash))continue;
+   for(const record of known){if(!record.base||record.pool!==output.pool||list.some(r=>r.preparedId===record.sourceId||r.transactionHash&&r.transactionHash===record.base?.transactionHash))continue;
     result.push(orphanView(record,record));}
    return result;}
 ,

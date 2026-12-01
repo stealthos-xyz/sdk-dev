@@ -23,3 +23,14 @@ export function decodeVantaFamilyReceivingAddress(value){
   if(encodeVantaFamilyReceivingAddress(checked)!==value)fail();return checked;
  }catch{fail();}
 }
+
+export function requireFamilyRecipientForPool(value,resources){
+ const checked=recipient(value),deployment=resources.deployment;
+ for(const name of ['familyTag','chainId','genesisHash','generationId']){
+  if(checked[name]!==resources[name])throw Error('Payment recipient belongs to a different network or generation.');
+ }
+ for(const name of ['setupId','pool','asset']){
+  if(checked[name]!==deployment[name])throw Error('Payment recipient belongs to a different setup, pool or asset.');
+ }
+ return checked;
+}

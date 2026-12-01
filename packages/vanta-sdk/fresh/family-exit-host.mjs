@@ -1,6 +1,8 @@
 import {getConfirmedBlock} from './transaction-confirmations.mjs';
 /** Browser-worker recovery against the selected compiled KZG generation.
  * No relayer, partner host, fee signature or mutable update service is used. */
+import {createSettlementHistory} from './family-settlement-history.mjs';
+import {journalAnchorCurrent,checkPriorSpendEvidence} from './family-journal-anchor.mjs';
 import {ZeroAddress,hexlify,randomBytes,keccak256} from 'ethers';
 import {gcm} from '@noble/ciphers/aes';
 import {getBytes,toUtf8Bytes} from 'ethers';
@@ -39,7 +41,8 @@ export async function createVantaFamilyExitHost({walletController,store,provider
   fences=createFamilySpendFence({store,pool:d.pool});let busy=false,closed=false;
  const live=()=>{controller.signal.throwIfAborted();if(closed||walletController.requireWallet()!==wallet)fail('Wallet changed or locked.');};
  live();
- const rows=items=>{if(!Array.isArray(items)||items.length>256||new Set(items.map(v=>v?.id)).size!==items.length)fail('Invalid encrypted exit journal.');
+ const history=createSettlementHistory(store,namespace,row=>terminal(row)||row.phase==='failed');
+ const rows=items=>{if(!Array.isArray(items)||new Set(items.map(v=>v?.id)).size!==items.length)fail('Invalid encrypted exit journal.');
   for(const v of items){if(!v||v.schema!=='stealthos-family-recovery-exit-v1'||v.networkId!==release.pins.networkId||v.generationId!==r.generationId||
    v.pool!==d.pool||!['proving','prepared','submitting','included','finalized','failed','expired-unused'].includes(v.phase)||
    !/^exit_[0-9a-f]{64}$/u.test(v.id??'')||!Array.isArray(v.nullifiers)||v.nullifiers.length<1||v.nullifiers.length>32||
@@ -71,8 +74,8 @@ export async function createVantaFamilyExitHost({walletController,store,provider
  const backupKey=async()=>{live();const keys=await wallet.privateWalletKeys();live();const material=new Uint8Array([
   ...toUtf8Bytes('STEALTHOS_FAMILY_EXIT_BACKUP_V1'),...keys.viewingPrivateKey,...backupAad]);
   try{return getBytes(keccak256(material));}finally{material.fill(0);}};
- const update=fn=>{live();return store.transact(namespace,v=>{live();const change=fn(rows(v));rows(change.next);return change;});},
-  read=async id=>{live();const items=await store.read(namespace);live();const row=rows(items).find(v=>v.id===id);if(!row)fail('Unknown recovery exit.');return row;},
+ const update=fn=>{live();return history.update(v=>{live();const change=fn(rows(v));rows(change.next);return change;});},
+  read=async id=>{live();const items=await history.read();live();const row=rows(items).find(v=>v.id===id);if(!row)fail('Unknown recovery exit.');return row;},
   set=(id,fn)=>update(items=>{const old=items.find(v=>v.id===id);if(!old)fail('Unknown recovery exit.');const next=fn(old);
    return {next:items.map(v=>v===old?next:v),result:next};});
  const both=async(to,name,args=[],blockTag='latest')=>{
@@ -104,7 +107,16 @@ export async function createVantaFamilyExitHost({walletController,store,provider
  async function reconcile(id){
   let row=await read(id);
   const status=v=>Object.freeze({preparedId:id,phase:v.phase,transactionHash:v.transactionHash??v.submittedHash??null});
-  if(terminal(row)){await fences.finish(id);return status(row);}
+  if(terminal(row)){
+   if(await journalAnchorCurrent(row.receiptAnchor,await anchor(),provider,verificationProvider)){await fences.finish(id);return status(row);}
+   const previous=row;
+   await fences.guardRecovery(id,row.nullifiers);
+   row=await set(id,current=>{
+    if(current.phase!==previous.phase||current.receiptAnchor?.hash!==previous.receiptAnchor?.hash)fail('Exit status changed. Reconcile again.');
+    const {receiptAnchor,scanAnchor,scanBlock,...rest}=current;
+    return {...rest,phase:'submitting',settled:false};
+   });
+  }
   if(row.phase==='failed'||row.phase==='proving'&&!row.calldata)return status(row);
   if(!row.transactionHash&&row.submittedHash){await recordHash(id,row.submittedHash);row=await read(id);}
   const block=await anchor();
@@ -142,8 +154,8 @@ export async function createVantaFamilyExitHost({walletController,store,provider
        if(logs.length!==1)fail('Finalized receipt does not contain the exact exit.');
       }
       for(const n of row.nullifiers)if((await both(d.pool,'nullifierSpent',[n],block.number))[0]!==true)fail('Exit nullifiers are not finalized.');
-      await stable(block);await set(id,v=>({...v,phase:'finalized'}));await fences.finish(id);
-     }else if(a.status===0){await stable(block);await set(id,v=>({...v,phase:'failed',settled:true}));await fences.finish(id);}
+      await stable(block);await set(id,v=>({...v,phase:'finalized',receiptAnchor:{number:a.blockNumber,hash:a.blockHash}}));await fences.finish(id);
+     }else if(a.status===0){await stable(block);await set(id,v=>({...v,phase:'failed',settled:true,receiptAnchor:{number:a.blockNumber,hash:a.blockHash}}));await fences.finish(id);}
     }else await set(id,v=>({...v,phase:'included'}));
    }else if(row.phase==='included')await set(id,v=>terminal(v)?v:{...v,phase:'submitting'});
   }
@@ -151,7 +163,7 @@ export async function createVantaFamilyExitHost({walletController,store,provider
   if(!terminal(row)&&block.timestamp>row.q?.deadline&&row.phase!=='proving'){
    const used=(await both(d.pool,'usedNonce',[row.q.nonce],block.number))[0];
    const spent=await Promise.all(row.nullifiers.map(async n=>(await both(d.pool,'nullifierSpent',[n],block.number))[0]));
-   if(!used&&spent.every(v=>v===false)){await stable(block);await set(id,v=>({...v,phase:'expired-unused'}));await fences.finish(id);}
+   if(!used&&spent.every(v=>v===false)){await stable(block);await set(id,v=>({...v,phase:'expired-unused',receiptAnchor:{number:block.number,hash:block.hash}}));await fences.finish(id);}
   }
   return status(await read(id));
  }
@@ -192,7 +204,7 @@ export async function createVantaFamilyExitHost({walletController,store,provider
      protocolRecipient:address(values.protocolFeeRecipient),partnerRecipient:address(values.partnerFeeRecipient),relayer:ZeroAddress,
      nullifiersHash:'0x'+'00'.repeat(32),outputsHash:'0x'+'00'.repeat(32),saltedAmountHash:field(1),nonce,deadline:head.timestamp+3600,feePolicyHash};
     id='exit_'+nonce.slice(2);
-    await update(items=>{if(items.length>=256)fail('Exit journal is full. Preserve its backup before continuing.');return {next:[...items,{schema:'stealthos-family-recovery-exit-v1',id,networkId:release.pins.networkId,generationId:r.generationId,pool:d.pool,
+    await update(items=>{if(items.filter(v=>!terminal(v)&&v.phase!=='failed').length>=256)fail('Exit journal is full. Preserve its backup before continuing.');return {next:[...items,{schema:'stealthos-family-recovery-exit-v1',id,networkId:release.pins.networkId,generationId:r.generationId,pool:d.pool,
      phase:'proving',nullifiers:selected.map(n=>n.nullifier),q,gross:gross.toString(),anchorBlock:block.number,calldata:null,calldataHash:null,transactionHash:null}],result:undefined};});
     saved=true;
     await fences.reserve({id,nullifiers:selected.map(n=>n.nullifier)});reserved=true;
@@ -240,7 +252,8 @@ export async function createVantaFamilyExitHost({walletController,store,provider
     const row=await read(preparedId);if(row.phase!=='prepared')return reconcile(preparedId);
     await simulate(row);if(await approveExit(review(row))!==true)fail('Wallet approval declined.');live();
     await simulate(row);
-    await set(preparedId,v=>{if(v.phase!=='prepared')fail('This exit is already being submitted. Reconcile it instead.');return {...v,phase:'submitting'};});
+    await checkPriorSpendEvidence({store,pool:d.pool,generationId:r.generationId,nullifiers:row.nullifiers,head:await anchor(),provider,verificationProvider,fences});
+    live();await set(preparedId,v=>{if(v.phase!=='prepared')fail('This exit is already being submitted. Reconcile it instead.');return {...v,phase:'submitting'};});
     await fences.armForSubmission(preparedId);
     live();
     const sent=await submitTransaction(Object.freeze({chainId:r.chainId,to:d.pool,value:'0x0',data:row.calldata}));
@@ -253,12 +266,12 @@ export async function createVantaFamilyExitHost({walletController,store,provider
   async cancel({preparedId}={}){live();if(busy)fail('Wait for the current exit action to finish.');
    await set(preparedId,v=>{if(!['prepared','proving','failed'].includes(v.phase)||v.transactionHash||v.submittedHash||v.settled)fail('Exit submission started. Reconcile it instead.');return {...v,phase:'failed'};});
    await fences.releaseUnsigned(preparedId);return {cancelled:true};},
-  async list(){live();const saved=rows(await store.read(namespace)),result=[];
+  async list(){live();const saved=rows(await history.read()),result=[];
    // Bound RPC concurrency when opening a wallet with a long saved journal.
    for(const row of saved)result.push({...review(row),status:await reconcile(row.id)});return result;},
   async exportRecoveryBackup(){
    live();const key=await backupKey(),iv=randomBytes(12);let plaintext;
-   try{plaintext=toUtf8Bytes(JSON.stringify(rows(await store.read(namespace))));live();
+   try{plaintext=toUtf8Bytes(JSON.stringify(rows(await history.read())));live();
     if(plaintext.length>16*1024*1024)fail('Withdrawal recovery backup is too large.');
     return Object.freeze({...backupDomain,iv:hexlify(iv),ciphertext:hexlify(gcm(key,iv,backupAad).encrypt(plaintext))});}
    finally{key.fill(0);plaintext?.fill(0);}
@@ -288,7 +301,7 @@ export async function createVantaFamilyExitHost({walletController,store,provider
      }
      rows(next);return {next,result:undefined};
     };
-    const current=rows(await store.read(namespace));merge(current);live();
+    const current=rows(await history.read());merge(current);live();
     // Reserve in a single CAS before journal adoption. An interrupted adoption
     // leaves conservative locks that retrying this same backup can recover.
     await fences.reserveImported(restored.filter(item=>item.calldata&&!current.some(v=>v.id===item.id&&terminal(v)))

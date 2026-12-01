@@ -114,19 +114,21 @@ export declare function createStealthOSAppWallet(input: {
     requirePassword: boolean;
     canUnlockWithoutPassword: boolean;
     openPublicPayment(): Promise<import("./enhanced-types.d.mts").EnhancedWithdrawalHostContext>;
-    approvePaymentAsset: ({ quoteId }: {
+    approvePaymentAsset: ({ quoteId, approvalTransactionHash }: {
         quoteId: string;
+        approvalTransactionHash?: string;
     }) => Promise<{
-        transactionHash: null;
-    } | {
         transactionHash: string;
+    } | {
+        transactionHash: null;
     }>;
-    approveDepositAsset: ({ quoteId }: {
+    approveDepositAsset: ({ quoteId, approvalTransactionHash }: {
         quoteId: string;
+        approvalTransactionHash?: string;
     }) => Promise<{
-        transactionHash: null;
-    } | {
         transactionHash: string;
+    } | {
+        transactionHash: null;
     }>;
     unlockRememberedWallet: () => Promise<undefined>;
     getPasswordSettings: () => Promise<{
@@ -316,6 +318,7 @@ export declare function createStealthOSAppWallet(input: {
     }): Promise<import("../fresh/family-deposit-host.mjs").FamilyDepositQuote>;
     prepareReviewedDeposit(payload: {
         quoteId: string;
+        approvalTransactionHash?: string;
     }): Promise<FamilyDepositReview>;
     prepareDeposit(payload: {
         amountAtomic: string;

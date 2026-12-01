@@ -19,6 +19,8 @@ test('ambiguous authorization errors never recommend resubmission',()=>{
   assert.equal(e.code,'AUTHORIZATION_UNCERTAIN');assert.equal(e.recovery,'reconcile');
  }
  assert.equal(normalizeVantaError({code:'AUTHORIZATION_ALREADY_ATTEMPTED'},{submissionMayHaveStarted:true}).code,'AUTHORIZATION_ALREADY_ATTEMPTED');
+ const recovery=normalizeVantaError({code:'TOKEN_APPROVAL_RECOVERY_REQUIRED'},{submissionMayHaveStarted:true});
+ assert.equal(recovery.code,'TOKEN_APPROVAL_RECOVERY_REQUIRED');assert.equal(recovery.recovery,'reconcile');
 });
 test('normal transaction status uses journal identity and canonical receipt',()=>{
  const r=view('deposit',{preparedId:'local-intent',phase:'broadcast-uncertain',transactionHash:h});assert.equal(r.complete,false);

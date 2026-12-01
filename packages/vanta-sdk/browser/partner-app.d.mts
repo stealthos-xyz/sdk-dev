@@ -35,8 +35,8 @@ export function openStealthOSPublicPayment(input:{configuration:StealthOSPartner
  workerUrl?:string|URL;onLocked?(reason:string):void;onProgress?:VantaProgressListener}):Promise<Readonly<{
  context:import('../fresh/enhanced-host.mjs').EnhancedWithdrawalHostContext;recipient:string;
  quotePayment(input:{amountAtomic:string}):Promise<import('../fresh/family-deposit-host.mjs').FamilyDepositQuote>;
- approvePaymentAsset(input:{quoteId:string}):Promise<{transactionHash:string|null}>;
- prepareReviewedPayment(input:{quoteId:string}):Promise<import('../fresh/family-deposit-host.mjs').FamilyDepositReview>;
+ approvePaymentAsset(input:{quoteId:string;approvalTransactionHash?:string}):Promise<{transactionHash:string|null}>;
+ prepareReviewedPayment(input:{quoteId:string;approvalTransactionHash?:string}):Promise<import('../fresh/family-deposit-host.mjs').FamilyDepositReview>;
  executePayment(input:{preparedId:string}):Promise<{preparedId:string;transactionHash:string;phase:'broadcast-uncertain'}>;
  reconcilePayment(input:{preparedId:string;transactionHash?:string}):Promise<import('../fresh/family-deposit-host.mjs').FamilyDepositReview&{transactionHash:string|null}>;
  reconcileTransaction(input:{id:string;transactionHash?:string}):Promise<VantaTransactionStatus>;

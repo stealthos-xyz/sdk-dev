@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Interface,keccak256} from 'ethers';
 import {recoverFamilyCanonicalNotes} from '../fresh/family-note-recovery.mjs';
+import {FamilyNoteDeliveryError} from '../fresh/family-note-delivery.mjs';
 import {recoverFamilyBalanceSummary} from '../fresh/family-balance-projection.mjs';
 import {createFamilyBalanceCache} from '../fresh/family-balance-cache.mjs';
 import {createFamilyRpcProviders,canonicalFamilyProvider} from '../fresh/family-rpc.mjs';
@@ -11,14 +12,20 @@ const word=n=>'0x'+BigInt(n).toString(16).padStart(64,'0');
 const addr=n=>'0x'+BigInt(n).toString(16).padStart(40,'0');
 const domain={schema:'vanta-family-note-domain-v1',safeForFunds:false,chainId:6281971,familyTag:'0x0d7e28190dad8c216f3b244bf15b182aebe3698b85e928461c3b148b4439c445',genesisHash:word(100),generationId:word(2),setupId:word(3),pool:addr(101),asset:addr(0),poolCodehash:keccak256('0x6000'),nativeGlueSha256:'11'.repeat(32),nativeWasmSha256:'22'.repeat(32)};
 const abi=new Interface(['function releaseSetupId() view returns(bytes32)','function releaseGenerationId() view returns(bytes32)','function releaseFamilyTag() view returns(bytes32)','function releaseChainId() view returns(uint256)','function releaseGenesisHash() view returns(bytes32)','function asset() view returns(address)','function activeGeneration() view returns(uint64,uint64,uint256)','function sourceSnapshot(uint64) view returns(uint64,uint256,uint256,uint256,bool)','event CanonicalKzgRow(uint64 indexed epoch,uint64 indexed row,uint256 indexed commitment)','event CanonicalEncryptedNote(uint64 indexed epoch,uint64 indexed row,uint256 indexed commitment,bytes32 envelopeHash,bytes encryptedEnvelope)']);
-function fixture({head=11,eventBlock=4}={}){
+function fixture({head=11,eventBlock=4,invalidDelivery=false}={}){
  const envelope='0x01'+'00'.repeat(63),logs=[];
  for(const [name,args] of [['CanonicalKzgRow',[0,32,5]],['CanonicalEncryptedNote',[0,32,5,keccak256(envelope),envelope]]]){
   logs.push({...abi.encodeEventLog(abi.getEvent(name),args),address:domain.pool,blockNumber:eventBlock,blockHash:word(eventBlock+100),transactionHash:word(55),index:logs.length});
  }
  const values={releaseSetupId:[domain.setupId],releaseGenerationId:[domain.generationId],releaseFamilyTag:[domain.familyTag],releaseChainId:[domain.chainId],releaseGenesisHash:[domain.genesisHash],asset:[domain.asset],activeGeneration:[0,33,19],sourceSnapshot:[33,12,13,19,false]};
  const make=()=>({getNetwork:async()=>({chainId:6281971n}),getCode:async()=>'0x6000',getBlock:async n=>{let h=n==='latest'?head:n;return {number:h,hash:word(h+100),parentHash:word(h+99)};},call:async r=>{const n=abi.parseTransaction(r).name;return abi.encodeFunctionResult(n,values[n]);},getLogs:async f=>{assert.deepEqual(Object.keys(f).sort(),['address','fromBlock','toBlock','topics']);assert.equal(f.topics.length,1);return structuredClone(logs.filter(l=>l.blockNumber>=f.fromBlock&&l.blockNumber<=f.toBlock));}});
- const primary=make(),secondary=make(),wallet={},delivery={context:domain,walletRecipient:async()=>({}),decrypt:async({commitment})=>({note:{commitment,amount_units:'17'},verification:{commitment,nullifier:word(7),nonspendable:false}})};
+ if(invalidDelivery){
+  for(const [name,args] of [['CanonicalKzgRow',[0,33,6]],['CanonicalEncryptedNote',[0,33,6,keccak256(envelope),envelope]]]){
+   logs.push({...abi.encodeEventLog(abi.getEvent(name),args),address:domain.pool,blockNumber:eventBlock,blockHash:word(eventBlock+100),transactionHash:word(56),index:logs.length});
+  }
+  values.activeGeneration[1]=34;values.sourceSnapshot[0]=34;
+ }
+ const primary=make(),secondary=make(),wallet={},delivery={context:domain,walletRecipient:async()=>({}),decrypt:async({commitment})=>{if(invalidDelivery&&commitment===word(6))throw new FamilyNoteDeliveryError('CIPHERTEXT_REJECTED');return {note:{commitment,amount_units:'17'},verification:{commitment,nullifier:word(7),nonspendable:false}};}};
  const run=(verificationProvider,options={})=>recoverFamilyCanonicalNotes({provider:primary,verificationProvider,delivery,wallet,deploymentBlock:0,...options});
  return {primary,secondary,run};
 }
@@ -179,4 +186,10 @@ test('an interrupted display recovery stops before scanning or changing a canoni
  f.primary.getLogs=async filter=>{reads++;const value=await original(filter);abort.abort(Error('display cancelled'));return value;};
  await assert.rejects(f.run(f.secondary,{signal:abort.signal,useSharedHistory:false}),/display cancelled/);
  assert.equal(reads,1);
+});
+
+test('invalid individual delivery cannot block verified unrelated notes',async()=>{
+ const {secondary,run}=fixture({invalidDelivery:true});
+ const result=await run(secondary);assert.equal(result.complete,true);assert.equal(result.deliveryComplete,false);
+ assert.equal(result.publicRows,2);assert.equal(result.quarantined.length,1);assert.equal(result.verifiedSpendableAtomic,'17');assert.equal(result.notes.length,1);
 });

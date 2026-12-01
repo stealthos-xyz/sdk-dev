@@ -259,7 +259,7 @@ export async function recoverFamilyCanonicalNotes({ provider, verificationProvid
       else { owned = await delivery.decrypt({ wallet, envelope: row.envelope, commitment: row.commitment }); openings.set(key,frozen(owned)); }
     }
     catch (error) {
-      if (!(error instanceof FamilyNoteDeliveryError)) throw error;
+      if (!(error instanceof FamilyNoteDeliveryError) || !["CIPHERTEXT_REJECTED","INVALID_DELIVERY"].includes(error.code)) throw error;
       // Encryption authenticates bytes to a public receiving key, not an
       // honest sender. A sender can deliberately encrypt an invalid opening.
       quarantined.push({ epoch: row.epoch, row: row.row, commitment: row.commitment,
@@ -296,13 +296,17 @@ export async function recoverFamilyCanonicalNotes({ provider, verificationProvid
       scope,anchor,nextRows,encryptedRows,spentTransactions:[...spentTransactions],
     },discardedAnchor).catch(()=>{});
   }
+  // Canonical history is verified independently of individual encrypted openings.
+  // Invalid deliveries cannot grant spending authority or invalidate unrelated notes.
+  // Duplicate spend authority remains ambiguous and fails closed.
+  const complete = !quarantined.some(note => note.reason === "DUPLICATE_SPEND_AUTHORITY");
   const verifiedSpendableAtomic = notes.filter(note => note.status === "spendable")
     .reduce((sum, note) => sum + BigInt(note.opening.amount_units), 0n).toString();
   return frozen({ schema: "vanta-family-canonical-note-recovery-v1", safeForFunds: false, ceremonyReady: false,
     context, blockNumber: anchor.number, blockHash: anchor.hash, deploymentBlock,
-    ...(previous?.displayOnly ? {resumedDisplayCheckpoint:true} : {}), complete: quarantined.length === 0,
+    ...(previous?.displayOnly ? {resumedDisplayCheckpoint:true} : {}), complete, deliveryComplete: quarantined.length === 0,
     verifiedEmpty: quarantined.length === 0 && encryptedRows.length === 0, publicRows: encryptedRows.length,
     publicCommitments:encryptedRows.map(({epoch,row,commitment})=>({epoch,row,commitment})),epochs, notes, quarantined,
     receivedTransactions: summarizeFamilyReceivedTransactions(notes),
-    verifiedSpendableAtomic, balanceAtomicAtAnchor: quarantined.length === 0 ? verifiedSpendableAtomic : null });
+    verifiedSpendableAtomic, balanceAtomicAtAnchor: complete ? verifiedSpendableAtomic : null });
 }

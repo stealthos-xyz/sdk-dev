@@ -79,7 +79,7 @@ async function boundedRecord(response){
 }
 /** Runtime route opening is funded only after exact onchain authentication. */
 export async function resolveFamilyDepositRoute({release,resources,asset,handle,
-  provider,verificationProvider,relayerUrl,fetcher=fetch,signal}){
+  provider,verificationProvider,relayerUrl,fetcher=fetch,signal,anchor}){
   const chainId=resources.chainId;
   if(!Number.isSafeInteger(chainId)||chainId<=0||!isFamilyAssetSelection(asset)||
      !provider||!verificationProvider||provider===verificationProvider)
@@ -123,7 +123,9 @@ export async function resolveFamilyDepositRoute({release,resources,asset,handle,
     provider.getNetwork(),verificationProvider.getNetwork()]);
   if(chainA.chainId!==BigInt(chainId)||chainB.chainId!==BigInt(chainId))
     throw Error("Family receiving route RPC chain differs.");
-  const block=response.verifiedBlock,blockHash=response.verifiedBlockHash;
+  const attested=response.verifiedBlock;
+  const block=anchor?.number??attested,blockHash=anchor?.hash??response.verifiedBlockHash;
+  if(!Number.isSafeInteger(block)||block<resources.deployment.deploymentBlock||!H32.test(blockHash))throw Error('Invalid receiving route anchor.');
   const [finalA,finalB,atA,atB]=await Promise.all([
     getConfirmedBlock(provider),getConfirmedBlock(verificationProvider),
     provider.getBlock(block),verificationProvider.getBlock(block)]);
@@ -131,6 +133,11 @@ export async function resolveFamilyDepositRoute({release,resources,asset,handle,
      finalB.number<block||!same(atA?.hash,blockHash)||
      !same(atB?.hash,blockHash))
     throw Error("Family receiving route block is not independently confirmed.");
+  if(anchor){
+    const attestation=await Promise.all([provider,verificationProvider].map(p=>p.getBlock(attested)));
+    if(attested>Math.min(finalA.number,finalB.number)||attestation.some(b=>!same(b?.hash,response.verifiedBlockHash)))
+      throw Error("Family receiving route attestation changed.");
+  }
   for(const pin of [registrar,registry,handles,ownerVerifier]){
     const [codeA,codeB]=await Promise.all([
       provider.getCode(pin.address,block),

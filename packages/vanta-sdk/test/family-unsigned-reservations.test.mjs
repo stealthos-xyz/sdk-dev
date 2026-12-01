@@ -16,6 +16,26 @@ async function fixture(phase='prepared',operation=1) {
  const input={store:f.store,resource:state.resources,inventory,provider:f.options.provider,verificationProvider:f.options.verificationProvider};
  return {...f,item,fence,inventory,input};
 }
+test('only orphaned unsigned send fences with complete canonical note inventory are released',async()=>{
+ for(const variant of ['orphan','armed','incomplete','spent','reorg']){
+  const f=await fixture();
+  await f.store.transact(f.namespace,()=>({next:[],result:undefined}));
+  if(variant==='armed')await f.fence.arm(f.item.id);
+  if(variant==='incomplete')f.inventory.complete=false;
+  if(variant==='spent')f.inventory.notes[0].status='spent';
+  if(variant==='reorg')f.inventory.blockHash=W(99);
+  await reconcileFamilyUnsignedReservations(f.input);
+  assert.equal((await f.fence.reservations()).length,variant==='orphan'?0:1,variant);
+  assert.equal(state.submissions,0);
+ }
+});
+test('a failed archived attempt can release its unsigned fence after an interrupted cleanup',async()=>{
+ const f=await fixture('failed');
+ const {calldata,...summary}=f.item;
+ await f.store.transact(f.namespace+'/packet/'+summary.calldataHash,()=>({next:[calldata],result:null}));
+ await f.store.transact(f.namespace,()=>({next:[{...summary,packetHash:summary.calldataHash}],result:null}));
+ await reconcileFamilyUnsignedReservations(f.input);assert.equal((await f.fence.reservations()).length,0);
+});
 test('DOGE-selected balance recovery releases an expired unsigned USDC attempt',async()=>{
  const f=await fixture();state.time=3000;
  const native={...state.resources,deployment:{...state.resources.deployment,pool:'0x'+'09'.repeat(20),asset:'0x'+'00'.repeat(20)}};

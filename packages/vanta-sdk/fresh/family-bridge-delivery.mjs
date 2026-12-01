@@ -44,7 +44,7 @@ export function composeFamilyBridgeDeliveryMonitor({routes,signal,provider}){
   const [allowed]=ROUTER.decodeFunctionResult('isOffRamp',await provider.call({to:d.router,data:ROUTER.encodeFunctionData('isOffRamp',[routes.sourceSelector,d.offRamp]),blockTag:block.number}));
   if(!allowed||(await provider.getBlock(block.number))?.hash!==block.hash)fail();live();return {number:block.number,hash:block.hash};
  }
- return Object.freeze({anchor,async monitor({messageId,receiver,amountAtomic,start,scanBlock,scanAnchor}){
+ return Object.freeze({anchor,async monitor({messageId,receiver,amountAtomic,start,scanBlock,scanAnchor,previousFailure}){
   if(!word(messageId)||BigInt(messageId)===0n||!/^0x[0-9a-f]{40}$/u.test(receiver)||!Number.isSafeInteger(start?.number)||start.number<0||!word(start.hash)||
    !/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||(scanBlock!==undefined&&(!Number.isSafeInteger(scanBlock)||scanBlock<start.number)))fail();
   const head=await anchor();if((await provider.getBlock(start.number))?.hash!==start.hash||head.number<start.number)fail();
@@ -54,6 +54,26 @@ export function composeFamilyBridgeDeliveryMonitor({routes,signal,provider}){
   if(scanBlock!==undefined){
    const validAnchor=Number.isSafeInteger(scanAnchor?.number)&&scanAnchor.number>=start.number&&scanAnchor.number<=head.number&&word(scanAnchor.hash);
    if(!validAnchor||(await provider.getBlock(scanAnchor.number))?.hash!==scanAnchor.hash||from>head.number+1)from=start.number;
+  }
+  // Carry a previously verified failure across incremental scan windows. A
+  // changed anchor or legacy record without a block hash must be rescanned.
+  if(previousFailure?.phase==='delivery-failed'){
+   if(previousFailure.messageId!==messageId)fail();
+   const height=previousFailure.blockNumber;
+   if(!Number.isSafeInteger(height)||height<start.number||height>head.number||
+      !word(previousFailure.blockHash)||!word(previousFailure.transactionHash)||
+      (await provider.getBlock(height))?.hash!==previousFailure.blockHash){from=start.number;}
+   else {
+    const receipt=await provider.getTransactionReceipt(previousFailure.transactionHash);
+    if(!receipt||receipt.status!==1||receipt.blockNumber!==height||receipt.blockHash!==previousFailure.blockHash)fail();
+    const matches=receipt.logs.filter(log=>{
+     if(log.removed||log.address.toLowerCase()!==d.offRamp||log.topics[0]!==OFFRAMP.getEvent('ExecutionStateChanged').topicHash)return false;
+     const event=OFFRAMP.parseLog(log)?.args;
+     return event?.sourceChainSelector===BigInt(routes.sourceSelector)&&event.messageId===messageId&&event.state===3n;
+    });
+    if(!matches.length)fail();
+    failed={phase:'delivery-failed',messageId,transactionHash:previousFailure.transactionHash,blockNumber:height,blockHash:previousFailure.blockHash};
+   }
   }
   let chunkBlocks=1000;
   for(let page=0;from<=head.number&&page<16;page++){
@@ -65,7 +85,7 @@ export function composeFamilyBridgeDeliveryMonitor({routes,signal,provider}){
     if(log.removed||log.address.toLowerCase()!==d.offRamp||event.sourceChainSelector!==BigInt(routes.sourceSelector)||event.messageId!==messageId||
      !receipt||receipt.status!==1||receipt.blockNumber!==log.blockNumber||receipt.blockHash!==log.blockHash||receipt.blockNumber>head.number||
      (await provider.getBlock(receipt.blockNumber))?.hash!==receipt.blockHash)fail();
-    if(event.state===3n){failed={phase:'delivery-failed',messageId,transactionHash:log.transactionHash,blockNumber:receipt.blockNumber};continue;}
+    if(event.state===3n){failed={phase:'delivery-failed',messageId,transactionHash:log.transactionHash,blockNumber:receipt.blockNumber,blockHash:receipt.blockHash};continue;}
     if(event.state!==2n)fail();
     const transfers=receipt.logs.filter(l=>l.address.toLowerCase()===d.token&&l.topics[0]===TOKEN.getEvent('Transfer').topicHash&&l.topics[2]===zeroPadValue(receiver,32))
      .map(l=>TOKEN.parseLog(l).args).filter(t=>t.value===BigInt(amountAtomic));
@@ -74,6 +94,7 @@ export function composeFamilyBridgeDeliveryMonitor({routes,signal,provider}){
    }
    from=window.toBlock+1;
   }
+  if((await provider.getBlock(head.number))?.hash!==head.hash)fail();
   live();return Object.freeze({...failed,phase:failed?'delivery-failed':'awaiting-delivery',messageId,scanBlock:Math.min(from,head.number+1),scanAnchor:{number:head.number,hash:head.hash},finalizedBlock:head.number});
  },dispose(){provider.destroy();}});
 }

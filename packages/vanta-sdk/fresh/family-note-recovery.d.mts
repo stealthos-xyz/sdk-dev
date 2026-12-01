@@ -34,6 +34,8 @@ export function recoverFamilyCanonicalNotes(input: {
   blockHash: string;
   deploymentBlock: number;
   complete: boolean;
+  /** False when individual encrypted openings were quarantined. */
+  deliveryComplete: boolean;
   verifiedEmpty: boolean;
   resumedDisplayCheckpoint?: true;
   publicRows: number;

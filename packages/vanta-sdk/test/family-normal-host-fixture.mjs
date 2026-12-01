@@ -24,7 +24,8 @@ export const isFamilyWithdrawalOnlyContext=()=>state.historical;
 export const createVantaFamilyProofRuntime=async()=>({async warmDepositRuntime(){state.warmFee=(state.warmFee??0)+1;},dispose(){}});
 export const createVantaFamilyPartnerRegistry=async()=>({dispose(){}});
 export const createVantaEnhancedFundingRuntime=async()=>({resources:state.resources,async warm({width}={}){state.warmNormal=(state.warmNormal??0)+1;(state.warmWidths??=[]).push(width);},noteEngine:async()=>({}),dispose(){}});
-export const createFamilyNoteDelivery=()=>({});
+const ownRecipient=()=>({schema:'vanta-family-note-recipient-v1',familyTag:state.resources.familyTag,chainId:state.resources.chainId,genesisHash:state.resources.genesisHash,generationId:state.resources.generationId,setupId:state.resources.deployment.setupId,pool:state.resources.deployment.pool,asset:state.resources.deployment.asset,masterPublicKey:W(11),viewingPublicKey:W(12)});
+export const createFamilyNoteDelivery=()=>({walletRecipient:async()=>ownRecipient()});
 export const recoverFamilyCanonicalNotes=async()=>{if(state.inventory)return state.inventory;throw Error('No proving in lifecycle fixtures');};
 const empty=p=>p.baseType==='array'?Array.from({length:p.arrayLength<0?0:p.arrayLength},()=>empty(p.arrayChildren)):
  p.baseType==='tuple'?Object.fromEntries(p.components.map(c=>[c.name,empty(c)])):p.type==='address'?ZeroAddress:p.type==='bytes'?'0x':p.type.startsWith('bytes')?W(0):0n;
@@ -61,8 +62,8 @@ export function row(){
   nullifiersHash:W(70),outputsHash:W(71),envelopesHash:W(72),saltedAmountHash:'66',feeSlotsHash:W(73),feeTermsHash:'74',partnerRegistryRoot:'75',nonce:W(76),deadline:2000,feePolicyHash:W(77)},
   route={operation:op,sourcePool:d.pool,sourceAsset:d.asset,payer:A(44),receiver:A(6),amount:'100',minimumOutput:'100',deadline:2000,nonce:q.nonce,maximumDeliveryFee:op===5?'2':'0'},
   proof=empty(ABI.getFunction('settleNormalEpoch8').inputs[1]),calldata=routed?ROUTED.encodeFunctionData('execute8',[q,proof,'0x',route]):ABI.encodeFunctionData('settleNormalEpoch8',[q,proof,'0x']);
- return {schema:'stealthos-family-private-send-v2',id:'send_'+W(1).slice(2),pool:d.pool,generationId:W(8),relayWallet:A(44),prequoteToken:'fixture',phase:'prepared',q,...(routed?{route}:{}),
-  nullifiers:[W(101)],anchorBlock:10,...(op===5?{destinationAnchor:{number:10,hash:W(500)}}:{}),calldata,calldataHash:keccak256(calldata),review:{recipient:routed?A(6):{},operation:op,amountAtomic:'100',gasReserveAtomic:'7',deadline:2000}};
+ return {schema:'stealthos-family-private-send-v2',id:'send_'+W(1).slice(2),pool:d.pool,generationId:W(8),relayWallet:A(44),prequoteToken:'fixture',authenticatedFeeRoutes:true,phase:'prepared',q,...(routed?{route}:{}),
+  nullifiers:[W(101)],anchorBlock:10,...(op===5?{destinationAnchor:{number:10,hash:W(500)}}:{}),calldata,calldataHash:keccak256(calldata),review:{recipient:routed?A(6):op===1?ownRecipient():{},operation:op,amountAtomic:'100',gasReserveAtomic:'7',deadline:2000}};
 }
 export function recordSuccess(item){
  state.used=true;state.spent=true;

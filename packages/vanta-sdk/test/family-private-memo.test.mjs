@@ -43,3 +43,13 @@ test('a maximum-length memo fits in the original envelope, and only its recipien
  assert.throws(()=>normalizeFamilyPrivateMemo(memo+'x'),/80 UTF-8/);
  assert.throws(()=>normalizeFamilyPrivateMemo('a'+String.fromCharCode(0)+'b'),/80 UTF-8/);
 });
+
+
+test('an external recipient can open its note while a different wallet cannot',async()=>{
+ const delivery=createFamilyNoteDelivery({domain,engine}),owner=makeWallet(),other=makeWallet();
+ const recipient=await delivery.walletRecipient(owner);
+ const payment=delivery.createRecipientNote({recipient,amountAtomic:note.amount_units});
+ const envelope=await delivery.encrypt({recipient,note:payment});
+ assert.equal((await delivery.decrypt({wallet:owner,envelope,commitment:note.commitment})).note.commitment,note.commitment);
+ assert.equal(await delivery.decrypt({wallet:other,envelope,commitment:note.commitment}),null);
+});

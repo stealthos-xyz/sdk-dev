@@ -95,7 +95,9 @@ test('a failed OffRamp attempt stays visible and a later successful retry is rec
  const input={messageId,receiver,amountAtomic:String(amount),start:{number:100,hash:startHash}};
  const initial=await composeFamilyBridgeDeliveryMonitor({routes,provider}).monitor(input);
  assert.equal(initial.phase,'delivery-failed');assert.equal(initial.transactionHash,failedTx);assert.equal(initial.scanBlock,103);
+ const stillFailed=await composeFamilyBridgeDeliveryMonitor({routes,provider}).monitor({...input,scanBlock:initial.scanBlock,scanAnchor:initial.scanAnchor,previousFailure:initial});
+ assert.equal(stillFailed.phase,'delivery-failed');assert.equal(stillFailed.transactionHash,failedTx);
  retry=true;
- const recovered=await composeFamilyBridgeDeliveryMonitor({routes,provider}).monitor({...input,scanBlock:initial.scanBlock,scanAnchor:initial.scanAnchor});
+ const recovered=await composeFamilyBridgeDeliveryMonitor({routes,provider}).monitor({...input,scanBlock:initial.scanBlock,scanAnchor:initial.scanAnchor,previousFailure:initial});
  assert.equal(recovered.phase,'delivered-finalized');assert.equal(recovered.transactionHash,successTx);
 });
