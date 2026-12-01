@@ -26,6 +26,11 @@ test('active cap preserves uncertain rows; terminal entries free active capacity
  await journal.mark(id(2),'expired-unused');
  await journal.reserve(record(257));
  const uncertain=await journal.read(id(1));assert.equal(uncertain.phase,'broadcast-uncertain');assert.equal(uncertain.transaction.data,'0x1234');assert.equal(uncertain.plan.ownedNote.secret,'private');
+ await journal.markReconciled(await journal.read(id(2)),'broadcast-uncertain');
+ assert.equal((await journal.list()).length,257);
+ await assert.rejects(journal.reserve(record(258)),/journal is full/);
+ for(const n of [1,2])await journal.markReconciled(await journal.read(id(n)),'expired-unused',undefined,{number:9,hash:id(9)});
+ await journal.reserve(record(258));
 });
 
 test('reconciliation can reopen a formerly finalized record without rearming its nonce',async()=>{

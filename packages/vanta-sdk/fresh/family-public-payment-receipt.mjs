@@ -60,15 +60,22 @@ export async function verifyPublicPaymentReceipt({provider,verificationProvider,
   else if(depositTransactionDigest(actual)!==record.transactionDigest)fail();
  }
  if(!Number.isSafeInteger(receipt.blockNumber)||receipt.blockNumber>anchor.number)return {phase:'pending',anchor};
- const normalize=r=>JSON.stringify([r.status,r.blockNumber,String(r.blockHash).toLowerCase(),r.logs.map(log=>[address(log.address),log.topics.map(t=>t.toLowerCase()),log.data.toLowerCase(),log.removed===true])]);
+ // Ethers receipts expose the transaction ID as hash. Bind both reads before
+ // treating even a reverted transaction as terminal for the session budget.
+ for(const [actual,r] of [[a,receipt],[b,other]]){
+  if(!same(r.hash,found)||actual.blockNumber!==r.blockNumber||!same(actual.blockHash,r.blockHash))fail();
+  if(r.logs.some(log=>log.removed||!same(log.transactionHash,found)||!same(log.blockHash,r.blockHash)||log.blockNumber!==r.blockNumber))fail();
+ }
+ const normalize=r=>JSON.stringify([r.status,r.blockNumber,String(r.blockHash).toLowerCase(),r.logs.map(log=>[address(log.address),log.topics.map(t=>t.toLowerCase()),log.data.toLowerCase()])]);
  if(!hash(receipt.blockHash)||normalize(receipt)!==normalize(other))fail();
  const blocks=await Promise.all([provider.getBlock(receipt.blockNumber),verificationProvider.getBlock(receipt.blockNumber)]);
- if(blocks.some(block=>!block||!same(block.hash,receipt.blockHash)))fail();
+ if(blocks.some(block=>block?.number!==receipt.blockNumber||!same(block.hash,receipt.blockHash)||
+   !block.transactions?.some(txHash=>same(txHash,found))))fail();
  const receiptAnchor={number:receipt.blockNumber,hash:receipt.blockHash.toLowerCase()};
  if(receipt.status===0)return {phase:'failed',transactionHash:found.toLowerCase(),anchor,receiptAnchor};
  if(receipt.status!==1)fail();
  const rows=receipt.logs.filter(log=>address(log.address)===address(pool)).flatMap(log=>{
-  if(log.removed)fail();try{const parsed=events.parseLog(log);return parsed?[parsed]:[];}catch{return [];}
+  try{const parsed=events.parseLog(log);return parsed?[parsed]:[];}catch{return [];}
  });
  for(let i=0;i<3;i++){
   const matches=row=>row.args.epoch===epoch&&row.args.row===rowStart+BigInt(i)&&row.args.commitment===output(i);

@@ -7,15 +7,33 @@ const hash=n=>'0x'+n.toString(16).padStart(64,'0'),address=n=>'0x'+n.toString(16
 const abi=new Interface(['event CanonicalKzgRow(uint64 indexed epoch,uint64 indexed row,uint256 indexed commitment)','event CanonicalEncryptedNote(uint64 indexed epoch,uint64 indexed row,uint256 indexed commitment,bytes32 envelopeHash,bytes encryptedEnvelope)']);
 function fixture(){
  const record={transaction:{chainId:6281971,from:address(1),to:address(2),data:'0x1234',value:'9'},preparedAtBlock:10,plan:{quote:{epoch:1},rowStart:4,outputs:['101','102','103'],encryptedOutputs:['0x11','0x22','0x33']}};
- const tx={...record.transaction,hash:hash(8)},receipt={status:1,blockNumber:10,blockHash:hash(10),logs:[]};
+ const mined={blockNumber:10,blockHash:hash(10)};
+ const tx={...record.transaction,...mined,hash:hash(8)},receipt={...mined,hash:hash(8),status:1,logs:[]};
  for(let i=0;i<3;i++)for(const [name,args]of [['CanonicalKzgRow',[1,4+i,101+i]],['CanonicalEncryptedNote',[1,4+i,101+i,keccak256(record.plan.encryptedOutputs[i]),record.plan.encryptedOutputs[i]]]]){
-  const event=abi.encodeEventLog(abi.getEvent(name),args);receipt.logs.push({...event,address:address(2),transactionHash:hash(8)});
+  const event=abi.encodeEventLog(abi.getEvent(name),args);receipt.logs.push({...event,...mined,address:address(2),transactionHash:hash(8)});
  }
- const provider={getBlock:async n=>({number:n==='latest'?12:n,hash:hash(n==='latest'?12:n),parentHash:hash(n==='latest'?11:n-1),timestamp:1000}),getTransaction:async()=>tx,getTransactionReceipt:async()=>receipt,getLogs:async()=>receipt.logs.filter(l=>l.topics[0]===abi.getEvent('CanonicalEncryptedNote').topicHash)};
+ const provider={getBlock:async n=>({number:n==='latest'?12:n,hash:hash(n==='latest'?12:n),parentHash:hash(n==='latest'?11:n-1),timestamp:1000,transactions:n===10?[tx.hash]:[]}),getTransaction:async()=>tx,getTransactionReceipt:async()=>receipt,getLogs:async()=>receipt.logs.filter(l=>l.topics[0]===abi.getEvent('CanonicalEncryptedNote').topicHash)};
  return {record,tx,receipt,provider};
 }
 test('a public payer confirms recipient and both fee notes without a private wallet',async()=>{const f=fixture();const r=await verifyPublicPaymentReceipt({...f,verificationProvider:{...f.provider},transactionHash:hash(8)});assert.equal(r.phase,'finalized');assert.equal(r.transactionHash,hash(8));});
 test('a missing wallet response is recovered by canonical events, never by resubmission',async()=>{const f=fixture();const r=await verifyPublicPaymentReceipt({...f,verificationProvider:{...f.provider}});assert.equal(r.phase,'finalized');});
+
+test('terminal deposit evidence must name the payment, its mined block and its logs on both reads',async()=>{
+ for(const status of [0,1]){
+  const f=fixture();f.receipt.status=status;
+  for(const change of [
+   {getTransactionReceipt:async()=>({...f.receipt,hash:hash(9)})},
+   {getTransaction:async()=>({...f.tx,blockHash:hash(9)})},
+   {getBlock:async n=>({...await f.provider.getBlock(n),transactions:[]})},
+   {getTransactionReceipt:async()=>({...f.receipt,logs:f.receipt.logs.map(log=>({...log,transactionHash:hash(9)}))})},
+  ]){
+   for(const both of [false,true]){
+    const altered={...f.provider,...change};
+    await assert.rejects(verifyPublicPaymentReceipt({...f,provider:both?altered:f.provider,verificationProvider:altered,transactionHash:f.tx.hash}),/canonical transaction/);
+   }
+  }
+ }
+});
 
 test('a public deposit receipt rejects an unrelated execution transaction even if the note logs match',async()=>{
  const f=fixture();

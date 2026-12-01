@@ -17,7 +17,7 @@ import {createFamilyNoteDelivery} from "./family-note-delivery.mjs";
 import {resolveFamilyDepositRoute,normalizeFreshHandle} from "./family-deposit-route.mjs";
 import {buildDirectFamilyDepositIntent} from './family-direct-deposit.mjs';
 import {requireNativeWalletClearance} from './family-native-clearance.mjs';
-import {createFamilyDepositJournal} from "./family-deposit-journal.mjs";
+import {createFamilyDepositJournal,depositReviewPhase,preDispatchRejection} from "./family-deposit-journal.mjs";
 import {encodeVantaFamilyReceivingAddress,requireFamilyRecipientForPool} from './family-normal-address.mjs';
 import {reconcileFamilyDepositReceipt} from './family-public-payment-receipt.mjs';
 import {DEPOSIT_FIELD as FR,DEPOSIT_ZERO as ZERO,depositWord as word,depositAmount,depositPoolAbi as ABI,
@@ -132,8 +132,8 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
   const review=r=>Object.freeze({preparedId:r.preparedId,networkId:release.pins.networkId,generationId:resources.generationId,
    pool:d.pool,asset:d.asset,assetSymbol:d.assetSymbol,payer,amountAtomic:r.amountAtomic,protocolFeeAtomic:"0",
    partnerFeeAtomic:r.plan.quote.partnerFeeCap,netAmountAtomic:r.plan.ownedNote.amount_units,
-   deadline:r.deadline,transactionDigest:r.transactionDigest,phase:r.phase,...(recipientAddress?{recipient:recipientAddress}:{}),
-   ...(["insufficient-funds","user-rejected","submission-rejected"].includes(r.failure)?{failure:r.failure}:{})});
+   deadline:r.deadline,transactionDigest:r.transactionDigest,phase:depositReviewPhase(r),...(recipientAddress?{recipient:recipientAddress}:{}),
+   ...(preDispatchRejection(r)?{failure:'submission-rejected'}:{})});
   const prepareDeposit=async({amountAtomic,partnerHandle}={},expectedQuote)=>{
     if(busy)fail("another deposit is running");busy=true;let stage="Wallet session";
     try{
@@ -263,7 +263,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
      }catch(error){
       const code=depositWalletSubmissionCode(error);
       if(code){
-       await journal.recordRejection(r.preparedId,code);
+       await journal.recordPreDispatchRejection(r.preparedId);
        throw Object.assign(Error("Wallet rejected the deposit."),{code});
       }
       if(error?.code==='AUTHORIZATION_UNCERTAIN')throw error;
@@ -277,7 +277,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async reconcileDeposit({preparedId,transactionHash}={}){
     live();const r=await journal.read(hash(preparedId));session(r.amountAtomic);
     if(r.paymentRecipient!==recipientAddress)fail('saved payment recipient differs');
-    if(r.phase==='failed'&&r.failure==='submission-rejected'&&!r.everFinalized)
+    if(preDispatchRejection(r))
      return Object.freeze({...review(r),transactionHash:r.transactionHash});
     // Reconcile the exact prepared transaction and its three public outputs.
     // Never send wallet-specific note filters or replay pool balance history.
@@ -309,13 +309,13 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
      return checked.get(key);
     };
     for(const r of saved){
-     if((['finalized','expired-unused','failed'].includes(r.phase)&&r.failure!=='submission-rejected'||r.everFinalized)&&!await anchorIsCurrent(r.receiptAnchor))
+     if((['finalized','expired-unused','failed'].includes(r.phase)&&!preDispatchRejection(r)||r.everFinalized)&&!await anchorIsCurrent(r.receiptAnchor))
       result.push(await api.reconcileDeposit({preparedId:r.preparedId}));
      else result.push(Object.freeze({...review(r),transactionHash:r.transactionHash??null}));
     }
     return Object.freeze(result);
    },
-   async listPendingDeposits(){live();return Object.freeze((await journal.list()).filter(r=>r.paymentRecipient===recipientAddress&&!["finalized","expired-unused","failed"].includes(r.phase)).map(review));},
+   async listPendingDeposits(){live();return Object.freeze((await journal.list()).filter(r=>r.paymentRecipient===recipientAddress&&!["finalized","expired-unused","failed"].includes(depositReviewPhase(r))).map(review));},
    dispose,
   };return Object.freeze(api);
  }catch(error){dispose();throw error;}

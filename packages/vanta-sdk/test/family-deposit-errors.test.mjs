@@ -20,7 +20,7 @@ test('plain SDK deposit checks retain their precise reason; private payloads and
  assert.equal(readDepositFailure({stage:'Proof generation',code:'DEPOSIT_FAILED',cause:'witness=private'}),null);
 });
 
-import {createFamilyDepositJournal} from '../fresh/family-deposit-journal.mjs';
+import {createFamilyDepositJournal,depositReviewPhase} from '../fresh/family-deposit-journal.mjs';
 test('a post-dispatch insufficient-funds report stays uncertain without exposing RPC data',()=>{
  const rejected={code:-32603,data:{originalError:{code:-32000,message:'insufficient funds for gas * price + value: have 100 want 101'}}};
  assert.equal(depositWalletSubmissionCode(rejected),undefined);
@@ -31,7 +31,7 @@ test('a post-dispatch insufficient-funds report stays uncertain without exposing
  assert.match(readDepositFailure(publicDepositFailure(sanitized)).message,/network fee/);
  assert.ok(!sanitized.message.includes('have 100'));
 });
-test('only an armed, hashless deposit can become a definitive wallet gas failure',async()=>{
+test('only an armed, hashless deposit can record a local pre-dispatch rejection',async()=>{
  const identifier=n=>'0x'+n.toString(16).padStart(64,'0');
  let rows=[];
  const store={scope:'vanta-host-v1/wallet/doge/current',read:async()=>rows,transact:async(_namespace,update)=>{
@@ -42,18 +42,19 @@ test('only an armed, hashless deposit can become a definitive wallet gas failure
  async function arm(n){
   const preparedId=identifier(n);
   await journal.reserve({preparedId,quoteNonce:identifier(n+100),session,amountAtomic:'100',deadline:Math.floor(Date.now()/1000)+600,plan:{}});
-  await journal.recordInsufficientFunds(preparedId);
+  await journal.recordPreDispatchRejection(preparedId);
   assert.equal((await journal.read(preparedId)).phase,'prepared');
   await journal.arm(preparedId,session);
   return preparedId;
  }
  const first=await arm(1);
- await journal.recordInsufficientFunds(first);
+ await journal.recordPreDispatchRejection(first);
  assert.equal((await journal.read(first)).phase,'failed');
- assert.equal((await journal.read(first)).failure,'insufficient-funds');
+ assert.equal((await journal.read(first)).failure,'submission-rejected');
+ assert.equal(depositReviewPhase(await journal.read(first)),'failed');
  const second=await arm(2);
  await journal.mark(second,'broadcast-uncertain',identifier(201));
- await journal.recordInsufficientFunds(second);
+ await journal.recordPreDispatchRejection(second);
  assert.equal((await journal.read(second)).phase,'broadcast-uncertain');
  assert.equal((await journal.read(second)).transactionHash,identifier(201));
 });
@@ -83,25 +84,30 @@ test('the session releases a prior debit only while its terminal chain evidence 
  await assert.rejects(journal.arm(id(2),session),/budget/);
  const checkpoint={number:7,hash:id(99)};
  await journal.markReconciled(await journal.read(id(1)),'expired-unused',undefined,checkpoint);
+ await assert.rejects(journal.arm(id(2),session),/budget/);
  await assert.rejects(journal.arm(id(2),session,async()=>false),/budget/);
  await journal.arm(id(2),session,async anchor=>anchor.hash===checkpoint.hash);
  assert.equal((await journal.read(id(2))).phase,'broadcast-uncertain');
 });
-test('cancelled and pre-dispatch rejections settle only hashless armed journal rows',async()=>{
+test('legacy wallet errors retain their debit until canonical reconciliation; proven pre-dispatch refusal releases it',async()=>{
  const id=n=>'0x'+n.toString(16).padStart(64,'0');let rows=[];
  const store={scope:'vanta-host-v1/wallet/doge/current',read:async()=>rows,transact:async(_ns,update)=>{const out=update(rows);rows=out.next;return out.result;}};
  const journal=createFamilyDepositJournal({store,networkId:'doge',generationId:'current',pool:'pool'});
- const session={subjectId:'user',sessionId:'browser',maximumSessionDebitAtomic:'1000'};
- for(const [i,code,failure] of [[1,'USER_REJECTED','user-rejected'],[2,'WALLET_SUBMISSION_REJECTED','submission-rejected'],[3,'USER_REJECTED','user-rejected']]){
-  const preparedId=id(i);
-  await journal.reserve({preparedId,quoteNonce:id(100+i),session,amountAtomic:'100',deadline:Math.floor(Date.now()/1000)+600,plan:{}});
-  await journal.recordRejection(preparedId,code);assert.equal((await journal.read(preparedId)).phase,'prepared');
-  await journal.arm(preparedId,session);
-  if(i===3)await journal.mark(preparedId,'broadcast-uncertain',id(303));
-  await journal.recordRejection(preparedId,code);
-  const row=await journal.read(preparedId);
-  assert.equal(row.phase,i===3?'broadcast-uncertain':'failed');
-  if(i!==3)assert.equal(row.failure,failure);else assert.equal(row.transactionHash,id(303));
+ const session={subjectId:'user',sessionId:'browser',maximumSessionDebitAtomic:'100'};
+ for(const i of [1,2])await journal.reserve({preparedId:id(i),quoteNonce:id(100+i),session,amountAtomic:'100',deadline:Math.floor(Date.now()/1000)+600,plan:{}});
+ await journal.arm(id(1),session);
+ await journal.recordPreDispatchRejection(id(1));
+ const modern=structuredClone(rows);
+ for(const failure of ['submission-rejected','user-rejected','insufficient-funds']){
+  rows=structuredClone(modern);
+  delete rows[0].rejectedBeforeDispatch;
+  rows[0].failure=failure;
+  assert.equal(depositReviewPhase(await journal.read(id(1))),'broadcast-uncertain');
+  await assert.rejects(journal.arm(id(2),session,async()=>true),/budget/);
+  await journal.markReconciled(await journal.read(id(1)),'expired-unused',undefined,{number:7,hash:id(7)});
+  await journal.arm(id(2),session,async anchor=>anchor.hash===id(7));
  }
- await assert.rejects(journal.recordRejection(id(3),'AUTHORIZATION_UNCERTAIN'));
+ rows=modern;
+ await journal.arm(id(2),session);
+ assert.equal((await journal.read(id(2))).phase,'broadcast-uncertain');
 });

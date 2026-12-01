@@ -36,6 +36,15 @@ const submissionErrors=error=>{
  }
  return {values,complete:queue.length===0};
 };
+export function walletTransactionHashHint(error){
+ const {values,complete}=submissionErrors(error);
+ if(!complete)return undefined;
+ const hints=new Set();
+ for(const item of values)for(const hash of [item.transactionHash,item.txHash,item.hash]){
+  if(typeof hash==='string'&&/^0x[0-9a-f]{64}$/iu.test(hash))hints.add(hash.toLowerCase());
+ }
+ return hints.size===1?hints.values().next().value:undefined;
+}
 export function depositWalletSubmissionCode(error,allowLocalRejection=true){
  const {values,complete}=submissionErrors(error);
  // Never release the durable barrier when a transaction identity or an

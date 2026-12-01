@@ -105,8 +105,17 @@ test('batch confirmation requires canonical hash, event, exact spender, amount a
  receipt.logs=[event];assert.deepEqual(await f.run(),{transactionHash:word(7)});assert.equal(f.sends,1);
 });
 test('a direct wallet error carrying a matching broadcast hash reconciles despite 4001',async()=>{
- const f=fixture({calls:false});f.head=8;f.afterSubmit=()=>{f.head=10;f.tx();f.allowance=10n;throw Object.assign(Error(),{code:4001,data:{transactionHash:word(7)}});};
- assert.deepEqual(await f.run(),{transactionHash:word(7)});assert.ok(await f.read());
+ for(const evidence of [{data:{transactionHash:word(7)}},{response:{transaction:{hash:word(7)}}},{cause:{txHash:word(7)}}]){
+  const f=fixture({calls:false});f.head=8;f.afterSubmit=()=>{f.head=10;f.tx();f.allowance=10n;throw Object.assign(Error(),{code:4001,...evidence});};
+  assert.deepEqual(await f.run(),{transactionHash:word(7)});assert.ok(await f.read());assert.equal(f.sends,1);
+ }
+});
+test('conflicting wallet hash hints retain the original approval guard',async()=>{
+ const f=fixture({calls:false});f.head=8;
+ f.afterSubmit=()=>{f.head=10;f.tx();f.allowance=10n;throw {transactionHash:word(7),receipt:{hash:word(9)}};};
+ await assert.rejects(f.run(),{code:'TOKEN_APPROVAL_RECOVERY_REQUIRED'});
+ assert.deepEqual(await f.run(),{transactionHash:null});
+ assert.ok(await f.read());assert.equal(f.sends,1);
 });
 test('known sender nonce supports a mined speedup or a different confirmed replacement',async()=>{
  for(const other of [false,true]){

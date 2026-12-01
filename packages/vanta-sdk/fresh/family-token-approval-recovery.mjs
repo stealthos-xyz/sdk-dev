@@ -1,5 +1,6 @@
 import {Interface, getAddress, hexlify, randomBytes, toQuantity} from 'ethers';
 import {SDK_TRANSACTION_CONFIRMATIONS} from './transaction-confirmations.mjs';
+import {walletTransactionHashHint} from './family-deposit-errors.mjs';
 
 const tokenAbi = new Interface([
   'function approve(address,uint256) returns(bool)',
@@ -172,8 +173,8 @@ export async function reconcileTokenApproval({journal,rpc,walletRpc,wallet,token
       if (!invoked) { await journal.clear(saved); throw error; }
       // An error-supplied hash can corroborate allowance without identifying this attempt.
       if (!saved.mode && !saved.transactionHash) {
-        const hint = error?.transactionHash ?? error?.data?.transactionHash ?? error?.receipt?.transactionHash;
-        if (hash(hint)) return corroborate(hint.toLowerCase());
+        const hint = walletTransactionHashHint(error);
+        if (hint) return corroborate(hint);
       }
       if (!saved.mode && !saved.transactionHash) throw recoveryRequired();
     }

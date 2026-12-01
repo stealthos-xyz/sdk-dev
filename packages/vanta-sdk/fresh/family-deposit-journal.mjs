@@ -4,6 +4,17 @@ import {keccak256} from 'ethers';
 const terminal=new Set(["finalized","expired-unused","failed"]);
 const allowed=new Set(["prepared","broadcast-uncertain",...terminal]);
 const MAX_ACTIVE=256;
+// Old wallets used the same failure labels before and after provider dispatch.
+// Only the current bridge can positively record a refusal before dispatch.
+export function preDispatchRejection(row){
+ return row.phase==='failed'&&row.failure==='submission-rejected'&&row.rejectedBeforeDispatch===true&&
+  !row.transactionHash&&!row.everFinalized;
+}
+export function depositReviewPhase(row){
+ if(row.phase==='failed'&&['insufficient-funds','user-rejected','submission-rejected'].includes(row.failure)&&
+    !preDispatchRejection(row)&&!row.receiptAnchor)return 'broadcast-uncertain';
+ return row.phase;
+}
 // Retain terminal review/history, nonce and ID tombstones, and session debit
 // accounting. Discard only material no longer needed for reconciliation.
 function compact(row){
@@ -18,7 +29,7 @@ function compact(row){
    outputs:plan.outputs.slice(0,3).map(String),
    envelopeHashes:plan.encryptedOutputs.slice(0,3).map(value=>keccak256(value))
   }:undefined;
- if(!evidence&&!['insufficient-funds','submission-rejected'].includes(row.failure))return row;
+ if(!evidence&&!preDispatchRejection(row))return row;
  return {...rest,...(evidence?{receiptEvidence:evidence}:{}),session:{subjectId:session.subjectId,sessionId:session.sessionId},
   plan:{quote:{partnerFeeCap:plan.quote.partnerFeeCap},ownedNote:{amount_units:plan.ownedNote.amount_units}}};
 }
@@ -28,7 +39,7 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
    !store.scope?.startsWith("vanta-host-v1/")||!store.scope.endsWith("/"+networkId+"/"+generationId))
   throw Error("Current encrypted scoped deposit store required.");
  const namespace="family-kzg-deposits-v1/"+pool;
- const check=rows=>{if(!Array.isArray(rows)||rows.filter(r=>!terminal.has(r.phase)&&!r.everFinalized).length>MAX_ACTIVE||new Set(rows.map(r=>r.preparedId)).size!==rows.length)throw Error("Invalid deposit journal.");
+ const check=rows=>{if(!Array.isArray(rows)||new Set(rows.map(r=>r.preparedId)).size!==rows.length)throw Error("Invalid deposit journal.");
   for(const r of rows){id(r.preparedId);id(r.quoteNonce);if(r.schema!=="vanta-family-kzg-deposit-v1"||
    r.networkId!==networkId||r.generationId!==generationId||r.pool!==pool||!allowed.has(r.phase))throw Error("Deposit journal scope mismatch.");}return rows;};
  const mutate=work=>store.transact(namespace,rows=>{
@@ -36,27 +47,18 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
  });
  const read=async preparedId=>{const r=check(await store.read(namespace)).find(r=>r.preparedId===id(preparedId));
   if(!r)throw Error("Deposit preparation is absent.");return r;};
- const recordRejection=async(preparedId,code)=>{
-  if(!['INSUFFICIENT_FUNDS','USER_REJECTED','WALLET_SUBMISSION_REJECTED'].includes(code))throw Error('Definitive wallet rejection required.');
-  const failure=({'INSUFFICIENT_FUNDS':'insufficient-funds','USER_REJECTED':'user-rejected','WALLET_SUBMISSION_REJECTED':'submission-rejected'})[code];
-  return mutate(rows=>{
-   const row=rows.find(item=>item.preparedId===id(preparedId));
-   if(row?.phase!=='broadcast-uncertain'||row.transactionHash)return {next:rows,result:undefined};
-   return {next:rows.map(item=>item===row?{...item,phase:'failed',failure}:item),result:undefined};
-  });
- };
  return Object.freeze({
   read,
   list:async()=>check(await store.read(namespace)),
   async reserve(record){id(record.preparedId);id(record.quoteNonce);
    await mutate(rows=>{if(rows.some(r=>r.preparedId===record.preparedId||r.quoteNonce===record.quoteNonce))throw Error("Deposit quote already reserved.");
-     if(rows.filter(r=>!terminal.has(r.phase)&&!r.everFinalized).length>=MAX_ACTIVE)throw Error("Pending deposit journal is full. Reconcile existing deposits before preparing another.");
+     if(rows.filter(r=>!terminal.has(depositReviewPhase(r))&&!r.everFinalized).length>=MAX_ACTIVE)throw Error("Pending deposit journal is full. Reconcile existing deposits before preparing another.");
     const next=[...rows,{...record,schema:"vanta-family-kzg-deposit-v1",networkId,generationId,pool,phase:"prepared",transactionHash:null}];check(next);
     return {next,result:undefined};});
    const got=await read(record.preparedId);if(JSON.stringify(got.plan)!==JSON.stringify(record.plan))throw Error("Deposit reservation readback differs.");return got;},
   async arm(preparedId,session,verifyCheckpoint){
    const released=new Set(),scope=row=>row.session.subjectId===session.subjectId&&row.session.sessionId===session.sessionId;
-   const needsEvidence=row=>['expired-unused','failed'].includes(row.phase)&&row.failure!=='submission-rejected';
+   const needsEvidence=row=>['expired-unused','failed'].includes(row.phase)&&!preDispatchRejection(row);
    const key=row=>JSON.stringify([row.preparedId,row.phase,row.receiptAnchor?.number,row.receiptAnchor?.hash]);
    if(verifyCheckpoint){
     for(const row of check(await store.read(namespace))){
@@ -68,11 +70,16 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
    if(!r||r.phase!=="prepared"||r.session.subjectId!==session.subjectId||r.session.sessionId!==session.sessionId||
       r.deadline<=Math.floor(Date.now()/1000))throw Error("Deposit is not eligible for one submission.");
    const spent=rows.filter(row=>row.session.subjectId===session.subjectId&&row.session.sessionId===session.sessionId&&
-    (["broadcast-uncertain","finalized"].includes(row.phase)||row.everFinalized===true||needsEvidence(row)&&(verifyCheckpoint?!released.has(key(row)):row.failure==='user-rejected'))).reduce((n,row)=>n+BigInt(row.amountAtomic),0n);
+    (["broadcast-uncertain","finalized"].includes(row.phase)||row.everFinalized===true||needsEvidence(row)&&!released.has(key(row)))).reduce((n,row)=>n+BigInt(row.amountAtomic),0n);
    if(spent+BigInt(r.amountAtomic)>BigInt(session.maximumSessionDebitAtomic))throw Error("Deposit session budget exceeded.");
    const next=rows.map(row=>row===r?{...r,phase:"broadcast-uncertain"}:row);return {next,result:undefined};});},
-  async recordInsufficientFunds(preparedId){return recordRejection(preparedId,'INSUFFICIENT_FUNDS');},
-  recordRejection,
+  recordPreDispatchRejection(preparedId){
+   return mutate(rows=>{
+    const row=rows.find(item=>item.preparedId===id(preparedId));
+    if(row?.phase!=='broadcast-uncertain'||row.transactionHash||row.everFinalized)return {next:rows,result:undefined};
+    return {next:rows.map(item=>item===row?{...item,phase:'failed',failure:'submission-rejected',rejectedBeforeDispatch:true}:item),result:undefined};
+   });
+  },
   // Canonical reconciliation can revise history but must never rearm an intent.
   async markReconciled(expected,phase,transactionHash,receiptAnchor){
    if(!['finalized','expired-unused','failed','broadcast-uncertain'].includes(phase))throw Error('Invalid reconciled deposit phase.');
