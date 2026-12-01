@@ -1,4 +1,6 @@
 import {VANTA_POLICY_REGISTRY_ABI as POLICY,vantaPolicyPoseidon} from './partner-policy-kzg.mjs';
+import {journalAnchorCurrent} from './family-journal-anchor.mjs';
+import {getSharedConfirmedBlock} from './transaction-confirmations.mjs';
 import {matchesReviewedDepositPolicy} from './family-deposit-approval.mjs';
 import {depositFailure,depositWalletSubmissionCode,uncertainDepositSubmission} from './family-deposit-errors.mjs';
 import {createVantaFamilyPartnerAssetConfiguration} from './family-partner-app-config.mjs';
@@ -16,7 +18,7 @@ import {resolveFamilyDepositRoute,normalizeFreshHandle} from "./family-deposit-r
 import {buildDirectFamilyDepositIntent} from './family-direct-deposit.mjs';
 import {requireNativeWalletClearance} from './family-native-clearance.mjs';
 import {createFamilyDepositJournal} from "./family-deposit-journal.mjs";
-import {encodeVantaFamilyReceivingAddress,decodeVantaFamilyReceivingAddress} from './family-normal-address.mjs';
+import {encodeVantaFamilyReceivingAddress,requireFamilyRecipientForPool} from './family-normal-address.mjs';
 import {reconcileFamilyDepositReceipt} from './family-public-payment-receipt.mjs';
 import {DEPOSIT_FIELD as FR,DEPOSIT_ZERO as ZERO,depositWord as word,depositAmount,depositPoolAbi as ABI,
  depositCoder as coder,depositPublicSignals,assertFamilyDepositProof,depositFeeTerms,depositTransactionDigest,directDepositNonceMethod} from "./family-deposit-wire.mjs";
@@ -39,11 +41,8 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
  const release=getCompiledFamilyEvmRelease(releaseContext),inventory=getCompiledVantaFamilyProofResources(release,releaseContext);
  const resources=selectVantaFamilyFundingResources(release,inventory,asset),d=resources.deployment,payer=address(walletAddress);
  const nonceMethod=directDepositNonceMethod(d);
- const publicRecipient=paymentRecipient===undefined?null:decodeVantaFamilyReceivingAddress(encodeVantaFamilyReceivingAddress(paymentRecipient));
- if(publicRecipient){for(const [key,value]of Object.entries({chainId:resources.chainId,familyTag:resources.familyTag,genesisHash:resources.genesisHash,generationId:resources.generationId,setupId:d.setupId,pool:d.pool,asset:d.asset}))
-  if(publicRecipient[key]!==value)fail('payment recipient belongs to a different network, generation, pool or asset');}
+ const publicRecipient=paymentRecipient===undefined?null:requireFamilyRecipientForPool(paymentRecipient,resources);
  const recipientAddress=publicRecipient?encodeVantaFamilyReceivingAddress(publicRecipient):undefined;
-  const requireVerifiedPayment=()=>{if(publicRecipient)fail('Recipient ownership proof is unavailable. External private payments are temporarily disabled.');};
  const appAssets=partnerAssetConfiguration?createVantaFamilyPartnerAssetConfiguration({...partnerAssetConfiguration,provider,verificationProvider,releaseContext,fetcher:fetcher??fetch}):null;
  const enabled=async()=>{if(appAssets){await appAssets.refresh();appAssets.requireAsset(d.asset,{operation:'deposit'});}};
  const controller=new AbortController(),abort=()=>controller.abort();if(signal?.aborted)abort();else signal?.addEventListener("abort",abort,{once:true});
@@ -138,7 +137,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
   const prepareDeposit=async({amountAtomic,partnerHandle}={},expectedQuote)=>{
     if(busy)fail("another deposit is running");busy=true;let stage="Wallet session";
     try{
-     requireVerifiedPayment();const gross=depositAmount(amountAtomic),authority=session(amountAtomic);
+     const gross=depositAmount(amountAtomic),authority=session(amountAtomic);
      stage="Supported asset";await enabled();stage="Pool bindings";const state=await poolState(),common={release,resources,asset,provider,verificationProvider,relayerUrl,fetcher,signal:controller.signal};
      stage="Receiving routes";const [protocol,partner]=await Promise.all([resolveFamilyDepositRoute({...common,handle:"protocol.stealth"}),resolveFamilyDepositRoute({...common,handle:partnerHandle})]);
      stage="Partner fee policy";const membership=await registry.resolveMembership({asset,basePartnerId:BigInt(partner.handleId),operation:2,relation:"combined"});
@@ -215,7 +214,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async quoteDeposit({amountAtomic,partnerHandle}={}){
     if(busy)fail('another deposit is running');busy=true;let stage='Wallet session';
     try{
-     requireVerifiedPayment();const gross=depositAmount(amountAtomic);session(amountAtomic);
+     const gross=depositAmount(amountAtomic);session(amountAtomic);
      // Review is a public fee estimate, not deposit preparation. Authenticate
      // just its registry/asset scope here; all routes, screening, pool bindings,
      // app eligibility and proof checks remain mandatory after confirmation.
@@ -246,14 +245,15 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async executeDeposit({preparedId}={}){
     if(busy)fail("another deposit is running");busy=true;let stage="Supported asset";
     try{
-     requireVerifiedPayment();await enabled();stage="Pending deposit journal";const r=await journal.read(hash(preparedId));stage="Wallet session";const authority=session(r.amountAtomic);
+     await enabled();stage="Pending deposit journal";const r=await journal.read(hash(preparedId));stage="Wallet session";const authority=session(r.amountAtomic);
      if(r.paymentRecipient!==recipientAddress)fail('saved payment recipient differs');
      if(r.phase!=="prepared"||r.session.subjectId!==authority.subjectId||r.session.sessionId!==authority.sessionId)fail("deposit cannot be submitted again");
      if(depositTransactionDigest(r.transaction)!==r.transactionDigest)fail("stored transaction bytes differ");
      stage="Contract simulation";await simulate(r);stableSession(authority,r.amountAtomic);
      stage="Deposit approval";if(await approveDeposit(review(r))!==true)fail("deposit approval declined");
      stableSession(authority,r.amountAtomic);stage="Contract simulation";await simulate(r);
-     stage="Pending deposit journal";await journal.arm(r.preparedId,authority);
+     stage="Pending deposit journal";await journal.arm(r.preparedId,authority,async checkpoint=>
+      journalAnchorCurrent(checkpoint,await getSharedConfirmedBlock(provider,verificationProvider),provider,verificationProvider));
      // Ambiguous errors after this durable barrier must be reconciled.
      const barrier=await journal.read(r.preparedId);if(barrier.phase!=="broadcast-uncertain")fail("submission barrier was not durable");
      stableSession(authority,r.amountAtomic);
@@ -277,12 +277,12 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
    async reconcileDeposit({preparedId,transactionHash}={}){
     live();const r=await journal.read(hash(preparedId));session(r.amountAtomic);
     if(r.paymentRecipient!==recipientAddress)fail('saved payment recipient differs');
-    if(["failed","expired-unused"].includes(r.phase)&&!r.everFinalized)
+    if(r.phase==='failed'&&r.failure==='submission-rejected'&&!r.everFinalized)
      return Object.freeze({...review(r),transactionHash:r.transactionHash});
     // Reconcile the exact prepared transaction and its three public outputs.
     // Never send wallet-specific note filters or replay pool balance history.
     if((r.transaction?(depositTransactionDigest(r.transaction)!==r.transactionDigest||!same(r.quoteNonce,r.plan.quote.nonce)):
-      (!r.receiptEvidence||!same(r.quoteNonce,r.receiptEvidence.quoteNonce)))||
+      (r.receiptEvidence&&!same(r.quoteNonce,r.receiptEvidence.quoteNonce)))||
       !Number.isSafeInteger(r.preparedAtBlock)||r.preparedAtBlock<d.deploymentBlock)fail('saved deposit receipt evidence is unavailable or differs');
     await Promise.all([provider,verificationProvider].map(p=>verifyCompiledFamilyOperationRuntime(p,d.pool,releaseContext,['native-screening-clearance'])));
     const result=await reconcileFamilyDepositReceipt({provider,verificationProvider,record:r,transactionHash,
@@ -294,20 +294,22 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
        Object.keys(r.plan.ownedNote).some(key=>restored.note[key]!==r.plan.ownedNote[key]))fail('recovered deposit opening differs');
     }
     await stable(result.anchor);
-    if(['finalized','failed','expired-unused'].includes(result.phase))await journal.markReconciled(r,result.phase,result.transactionHash,result.receiptAnchor);
-    else if(r.phase==='finalized'||r.everFinalized)await journal.markReconciled(r,'broadcast-uncertain');
+    if(['finalized','failed','expired-unused'].includes(result.phase))await journal.markReconciled(r,result.phase,result.transactionHash,result.receiptAnchor??{number:result.anchor.number,hash:result.anchor.hash});
+    else if(['finalized','expired-unused','failed'].includes(r.phase)||r.everFinalized)await journal.markReconciled(r,'broadcast-uncertain');
     const current=await journal.read(r.preparedId);return Object.freeze({...review(current),transactionHash:current.transactionHash});
    },
    async listDepositHistory(){
     live();const saved=(await journal.list()).filter(r=>r.paymentRecipient===recipientAddress),checked=new Map(),result=[];
+    let head;
     const anchorIsCurrent=async anchor=>{
      if(!anchor)return false;
      const key=anchor.number+':'+anchor.hash;
-     if(!checked.has(key))checked.set(key,Promise.all([provider.getBlock(anchor.number),verificationProvider.getBlock(anchor.number)]).then(blocks=>blocks.every(block=>block?.number===anchor.number&&same(block.hash,anchor.hash))));
+     head??=await getSharedConfirmedBlock(provider,verificationProvider);
+     if(!checked.has(key))checked.set(key,journalAnchorCurrent(anchor,head,provider,verificationProvider));
      return checked.get(key);
     };
     for(const r of saved){
-     if((r.phase==='finalized'||r.everFinalized)&&!await anchorIsCurrent(r.receiptAnchor))
+     if((['finalized','expired-unused','failed'].includes(r.phase)&&r.failure!=='submission-rejected'||r.everFinalized)&&!await anchorIsCurrent(r.receiptAnchor))
       result.push(await api.reconcileDeposit({preparedId:r.preparedId}));
      else result.push(Object.freeze({...review(r),transactionHash:r.transactionHash??null}));
     }

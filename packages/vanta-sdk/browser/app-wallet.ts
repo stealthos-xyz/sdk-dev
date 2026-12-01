@@ -4,7 +4,7 @@ import type{FamilyWithdrawalQuote,FamilyWithdrawalRecord}from'../fresh/family-en
 import {depositWalletSubmissionCode, readDepositFailure, depositFailure, publicDepositFailure, uncertainDepositSubmission, DEPOSIT_SUBMISSION_REJECTED} from '../fresh/family-deposit-errors.mjs';
 import {matchesFamilyDepositApproval} from '../fresh/family-deposit-approval.mjs';
 import {encodeVantaFamilyReceivingAddress,decodeVantaFamilyReceivingAddress} from '../fresh/family-normal-address.mjs';
-import {SDK_TRANSACTION_CONFIRMATIONS} from '../fresh/transaction-confirmations.mjs';
+import {approvalRpc,reconcileTokenApproval} from '../fresh/family-token-approval-recovery.mjs';
 import {createFamilyTokenApprovalJournal} from '../fresh/family-token-approval-journal.mjs';
 import type {FamilyTokenApprovalJournal} from '../fresh/family-token-approval-journal.mjs';
 /** A local module-worker transport for the real SDK family host. Existing
@@ -270,7 +270,7 @@ export async function createStealthOSAppWallet(input: {
             transactionHash=await input.provider.request({method:"eth_sendTransaction",params:[{chainId:toBeHex(chainId),
               from:tx.from,to:tx.to,data:tx.data,value:toBeHex(BigInt(tx.value))}]});
           } catch (error) {
-            const code=depositWalletSubmissionCode(error);
+            const code=depositWalletSubmissionCode(error,false);
             if(active===revision)target.postMessage({id:data.id,ok:false,code,
               depositFailure:code?undefined:publicDepositFailure(depositFailure(uncertainDepositSubmission(error),'Wallet submission'))});
             return;
@@ -391,88 +391,26 @@ export async function createStealthOSAppWallet(input: {
   });
   const pagehide = () => stop("background");
   window.addEventListener("pagehide", pagehide);
-  const approveDepositAsset=async({quoteId}:{quoteId:string})=>{
+  const approveDepositAsset=async({quoteId,approvalTransactionHash}:{quoteId:string;approvalTransactionHash?:string})=>{
     const quote=paymentQuotes.get(quoteId),current=session,started=revision;
     const context=paymentRecipient?paymentContext:opened?.context;
     if(!context||!current||!quote||approvingPaymentAsset||quote.deadline<=Date.now()/1000||
       getAddress(quote.payer)!==getAddress(current.wallet)||getAddress(quote.pool)!==getAddress(context.pool)||
       getAddress(quote.asset)!==getAddress(context.assetAddress)||(paymentRecipient&&quote.recipient!==recipientAddress))throw unavailable();
     if(BigInt(quote.asset)===0n)return {transactionHash:null};
-    const abi=new Interface(['function allowance(address,address) view returns(uint256)','function approve(address,uint256) returns(bool)']);
     const bearer=sessionBearer;
     const assertCurrentSync=()=>{if(disposed||session!==current||started!==revision||!bearer||sessionBearer!==bearer||
       current.expiresAt<=Date.now()/1000||quote.deadline<=Date.now()/1000||paymentQuotes.get(quoteId)!==quote||
       (paymentRecipient?paymentContext:opened?.context)!==context)throw unavailable();};
     const assertCurrent=async()=>{assertCurrentSync();if(await selected()!==current.wallet||await authorization()!==bearer)throw unavailable();assertCurrentSync();};
-    const allowance=async()=>{await assertCurrent();const raw=await input.provider.request({method:'eth_call',params:[{to:quote.asset,data:abi.encodeFunctionData('allowance',[current.wallet,quote.pool])},'latest']});return BigInt(abi.decodeFunctionResult('allowance',String(raw))[0]);};
-    const quantity=(value:unknown):value is string=>typeof value==='string'&&/^0x[0-9a-f]+$/iu.test(value);
-    // Some wallet RPC adapters omit optional transaction metadata. Recover the
-    // complete record from the configured SDK RPC, then apply the same exact
-    // transaction checks. This is the same trust source, not a second provider.
-    const canonicalApproval=async(hash:string)=>{
-      const rpc=async(method:string,params:unknown[]=[])=>{
-        const response=await fetch(input.rpcUrl,{method:'POST',credentials:'omit',redirect:'error',
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:AbortSignal.timeout(10000)});
-        const text=await response.text();if(!response.ok||text.length>1024*1024)throw Error('Token approval confirmation RPC is unavailable. No approval was resent.');
-        const value=JSON.parse(text);if(value?.jsonrpc!=='2.0'||value.id!==1||value.error||!Object.hasOwn(value,'result'))throw Error('Token approval confirmation RPC returned an invalid response. No approval was resent.');return value.result;
-      };
-      await assertCurrent();const [network,genesis]=await Promise.all([rpc('eth_chainId'),rpc('eth_getBlockByNumber',['0x0',false])]);
-      if(!quantity(network)||BigInt(network)!==BigInt(chainId)||genesis?.hash?.toLowerCase()!==release.pins.genesisHash.toLowerCase())throw Error('Token approval confirmation RPC belongs to a different network.');
-      const receipt=await rpc('eth_getTransactionReceipt',[hash]);if(!receipt)return null;
-      if(!quantity(receipt.blockNumber))throw Error('Token approval confirmation is missing its mined block number.');
-      const [tx,block,head]=await Promise.all([rpc('eth_getTransactionByHash',[hash]),rpc('eth_getBlockByNumber',[receipt.blockNumber,false]),rpc('eth_blockNumber')]);
-      await assertCurrent();if(!tx||!block)return null;
-      if(tx.hash?.toLowerCase()!==hash.toLowerCase()||receipt.transactionHash?.toLowerCase()!==hash.toLowerCase())throw Error('Token approval confirmation returned a different transaction hash.');
-      return {receipt,tx,block,head};
-    };
     approvingPaymentAsset=true;
     let journal:FamilyTokenApprovalJournal|undefined;
     try{
-      journal=await createFamilyTokenApprovalJournal({chainId,genesisHash:release.pins.genesisHash.toLowerCase(),wallet:current.wallet,token:quote.asset,spender:quote.pool});
-      await assertCurrent();
-      let saved=await journal.read();
-      if(!saved&&await allowance()>=BigInt(quote.amountAtomic))return {transactionHash:null};
-      if(!saved){
-        const reserved=await journal.reserve(quote.amountAtomic);saved=reserved.record;
-        if(reserved.created){
-          let invoked=false;
-          try{
-            await assertCurrent();assertCurrentSync();
-            invoked=true;
-            const hash=await input.provider.request({method:'eth_sendTransaction',params:[{chainId:toBeHex(chainId),from:current.wallet,to:quote.asset,data:saved.data,value:'0x0'}]});
-            if(typeof hash!=='string'||!/^0x[0-9a-f]{64}$/iu.test(hash))throw Error('Token approval outcome is uncertain. Check your wallet activity before continuing.');
-            // Persist a known broadcast even if the wallet locked during approval.
-            saved=await journal.attach(saved,hash.toLowerCase());
-          }catch(error){
-            // 4001 is not a reliable no-broadcast guarantee on all supported wallets.
-            if(!invoked)await journal.clear(saved);
-            throw error;
-          }
-        }
-      }
-      const data=saved.data;
-      if(!saved.transactionHash)throw Error('Token approval is pending or its outcome is uncertain. Check your wallet activity before continuing.');
-      while(Date.now()/1000<quote.deadline){
-        await assertCurrent();let receipt=await input.provider.request({method:'eth_getTransactionReceipt',params:[saved.transactionHash]}) as any;
-        if(receipt){let [tx,block,head]=await Promise.all([input.provider.request({method:'eth_getTransactionByHash',params:[saved.transactionHash]}),quantity(receipt.blockNumber)?input.provider.request({method:'eth_getBlockByNumber',params:[receipt.blockNumber,false]}):null,input.provider.request({method:'eth_blockNumber'})]) as [any,any,any];
-          if(!tx||!quantity(tx.value)||!quantity(tx.chainId)||!quantity(receipt.blockNumber)||!quantity(receipt.status)||!quantity(head)){
-            const canonical=await canonicalApproval(saved.transactionHash);
-            if(!canonical){await new Promise(resolve=>setTimeout(resolve,1500));continue;}
-            ({receipt,tx,block,head}=canonical);
-          }
-          if(!quantity(tx?.value)||!quantity(tx?.chainId)||!quantity(receipt.blockNumber)||!quantity(receipt.status)||!quantity(head))throw Error('Token approval confirmation is missing required transaction metadata. No approval was resent.');
-          if(!tx||getAddress(tx.from)!==getAddress(current.wallet)||getAddress(tx.to)!==getAddress(quote.asset)||(tx.input??tx.data).toLowerCase()!==data.toLowerCase()||BigInt(tx.value)!==0n||BigInt(tx.chainId)!==BigInt(chainId)||!block||String(block.hash).toLowerCase()!==String(receipt.blockHash).toLowerCase())throw Error('Token approval transaction differs from the reviewed deposit.');
-          if(BigInt(head)-BigInt(receipt.blockNumber)+1n>=BigInt(SDK_TRANSACTION_CONFIRMATIONS)){
-            await assertCurrent();
-            await journal.clear(saved);
-            if(BigInt(receipt.status)!==1n)throw Error('Token approval failed.');
-            if(await allowance()<BigInt(quote.amountAtomic))throw Error('Previous token approval confirmed but does not cover this amount. Review and approve the new amount.');
-            return {transactionHash:saved.transactionHash};
-          }
-        }
-        await new Promise(resolve=>setTimeout(resolve,1500));
-      }
-      throw Error('Deposit review expired while confirming token approval. Review the deposit again.');
+      const genesisHash=release.pins.genesisHash.toLowerCase();
+      journal=await createFamilyTokenApprovalJournal({chainId,genesisHash,wallet:current.wallet,token:quote.asset,spender:quote.pool});
+      return await reconcileTokenApproval({journal,rpc:approvalRpc(input.rpcUrl),
+        walletRpc:(method,params)=>input.provider.request({method,params}),wallet:current.wallet,token:quote.asset,
+        spender:quote.pool,chainId,genesisHash,amountAtomic:quote.amountAtomic,approvalTransactionHash,deadline:quote.deadline,assertCurrent,assertCurrentSync});
     }finally{journal?.close();if(started===revision)approvingPaymentAsset=false;}
   };
   return Object.freeze({
@@ -548,9 +486,9 @@ export async function createStealthOSAppWallet(input: {
       if(paymentQuotes.size>=8)paymentQuotes.delete(paymentQuotes.keys().next().value!);paymentQuotes.set(quote.quoteId,quote);
       return quote;
     },
-    async prepareReviewedDeposit(payload:{quoteId:string}){
+    async prepareReviewedDeposit(payload:{quoteId:string;approvalTransactionHash?:string}){
       await approveDepositAsset(payload);
-      const review=await command<FamilyDepositReview>('prepareReviewedDeposit',payload);if(paymentRecipient&&review.recipient!==recipientAddress)throw unavailable();depositReviews.set(review.preparedId,review);return review;
+      const review=await command<FamilyDepositReview>('prepareReviewedDeposit',{quoteId:payload.quoteId});if(paymentRecipient&&review.recipient!==recipientAddress)throw unavailable();depositReviews.set(review.preparedId,review);return review;
     },
     async prepareDeposit(payload:{amountAtomic:string;partnerHandle:string}){
       const quote=await command<import('../fresh/family-deposit-host.mjs').FamilyDepositQuote>('quoteDeposit',payload);

@@ -33,9 +33,17 @@ export function createFamilySpendFence({store,pool}){
    }
    valid(next);return {next,result:undefined};
   });},
+  // A reorg may reopen two historic attempts using the same notes. Both
+  // barriers must survive until each attempt is independently reconciled.
+  guardRecovery(id,nullifiers){return update(rows=>{
+   const old=rows.find(r=>r.id===id);
+   if(old&&JSON.stringify(old.nullifiers)!==JSON.stringify(nullifiers))fail();
+   const next=[...rows.filter(r=>r.id!==id),{id,nullifiers:[...nullifiers],armed:true}];
+   valid(next);return {next,result:undefined};
+  });},
   // A restored journal is already armed and must never dispatch again.
   armForSubmission(id){return update(rows=>{
-   const row=rows.find(r=>r.id===id);if(!row||row.armed)fail();
+   const row=rows.find(r=>r.id===id);if(!row||row.armed||rows.some(r=>r.id!==id&&r.nullifiers.some(n=>row.nullifiers.includes(n))))fail();
    return {next:rows.map(r=>r===row?{...r,armed:true}:r),result:undefined};
   });},
   arm(id){return update(rows=>{if(!rows.some(r=>r.id===id))fail();return {next:rows.map(r=>r.id===id?{...r,armed:true}:r),result:undefined};});},

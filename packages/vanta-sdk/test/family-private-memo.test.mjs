@@ -45,13 +45,11 @@ test('a maximum-length memo fits in the original envelope, and only its recipien
 });
 
 
-test('wallet-generated receiving keys recover a valid note; substituting the viewing key fails the candidate guard',async()=>{
- const {requireLocallyVerifiedRecipient}=await import('../fresh/family-normal-address.mjs');
+test('an external recipient can open its note while a different wallet cannot',async()=>{
  const delivery=createFamilyNoteDelivery({domain,engine}),owner=makeWallet(),other=makeWallet();
- const recipient=await delivery.walletRecipient(owner),unrelated=await delivery.walletRecipient(other);
- const mixed={...recipient,viewingPublicKey:unrelated.viewingPublicKey};
- assert.throws(()=>requireLocallyVerifiedRecipient(mixed,recipient),/ownership proof is unavailable/);
- const accepted=requireLocallyVerifiedRecipient(recipient,recipient),envelope=await delivery.encrypt({recipient:accepted,note});
+ const recipient=await delivery.walletRecipient(owner);
+ const payment=delivery.createRecipientNote({recipient,amountAtomic:note.amount_units});
+ const envelope=await delivery.encrypt({recipient,note:payment});
  assert.equal((await delivery.decrypt({wallet:owner,envelope,commitment:note.commitment})).note.commitment,note.commitment);
  assert.equal(await delivery.decrypt({wallet:other,envelope,commitment:note.commitment}),null);
 });

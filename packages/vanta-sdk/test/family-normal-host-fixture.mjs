@@ -62,7 +62,7 @@ export function row(){
   nullifiersHash:W(70),outputsHash:W(71),envelopesHash:W(72),saltedAmountHash:'66',feeSlotsHash:W(73),feeTermsHash:'74',partnerRegistryRoot:'75',nonce:W(76),deadline:2000,feePolicyHash:W(77)},
   route={operation:op,sourcePool:d.pool,sourceAsset:d.asset,payer:A(44),receiver:A(6),amount:'100',minimumOutput:'100',deadline:2000,nonce:q.nonce,maximumDeliveryFee:op===5?'2':'0'},
   proof=empty(ABI.getFunction('settleNormalEpoch8').inputs[1]),calldata=routed?ROUTED.encodeFunctionData('execute8',[q,proof,'0x',route]):ABI.encodeFunctionData('settleNormalEpoch8',[q,proof,'0x']);
- return {schema:'stealthos-family-private-send-v2',id:'send_'+W(1).slice(2),pool:d.pool,generationId:W(8),relayWallet:A(44),prequoteToken:'fixture',phase:'prepared',q,...(routed?{route}:{}),
+ return {schema:'stealthos-family-private-send-v2',id:'send_'+W(1).slice(2),pool:d.pool,generationId:W(8),relayWallet:A(44),prequoteToken:'fixture',authenticatedFeeRoutes:true,phase:'prepared',q,...(routed?{route}:{}),
   nullifiers:[W(101)],anchorBlock:10,...(op===5?{destinationAnchor:{number:10,hash:W(500)}}:{}),calldata,calldataHash:keccak256(calldata),review:{recipient:routed?A(6):op===1?ownRecipient():{},operation:op,amountAtomic:'100',gasReserveAtomic:'7',deadline:2000}};
 }
 export function recordSuccess(item){

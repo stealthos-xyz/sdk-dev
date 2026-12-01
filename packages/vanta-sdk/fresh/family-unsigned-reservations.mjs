@@ -17,12 +17,15 @@ export async function reconcileFamilyUnsignedReservations({store,resource,invent
  if(blocks.some(block=>block?.hash!==inventory.blockHash||!Number.isSafeInteger(block.timestamp)))return;
  const timestamp=Math.min(...blocks.map(block=>block.timestamp));
  const word=value=>typeof value==='string'&&/^0x[0-9a-f]{64}$/u.test(value);
+ const orphanIds=new Set(reservations.filter(f=>!f.armed&&/^send_[0-9a-f]{64}$/u.test(f.id)).map(f=>f.id));
+ let complete=true;
  for(const [prefix,operation] of namespaces) {
   const namespace=prefix+'/'+pool,rows=await store.read(namespace);
-  if(!Array.isArray(rows))continue;
+  if(!Array.isArray(rows)){complete=false;continue;}
   for(const fence of reservations) {
    signal?.throwIfAborted();
    const matches=rows.filter(row=>row?.id===fence.id);
+   if(matches.length)orphanIds.delete(fence.id);
    if(matches.length!==1)continue;
    const row=matches[0];
    if(!['stealthos-family-private-send-v1','stealthos-family-private-send-v2'].includes(row.schema)||
@@ -31,8 +34,15 @@ export async function reconcileFamilyUnsignedReservations({store,resource,invent
     !['failed','cancelled','expired-unused','prepared','proving'].includes(row.phase)||
     !Array.isArray(row.nullifiers)||row.nullifiers.length!==fence.nullifiers.length||new Set(row.nullifiers).size!==row.nullifiers.length||
     row.nullifiers.some(value=>!fence.nullifiers.includes(value)||!spendable.has(value)))continue;
-   if(row.calldata===undefined ? row.calldataHash!==undefined :
-    typeof row.calldata!=='string'||!/^0x(?:[0-9a-f]{2})+$/u.test(row.calldata)||row.calldata.length>524290||keccak256(row.calldata)!==row.calldataHash)continue;
+   let calldata=row.calldata;
+   if(row.packetHash!==undefined){
+    if(calldata!==undefined||!word(row.packetHash)||row.packetHash!==row.calldataHash)continue;
+    const packet=await store.read(namespace+'/packet/'+row.packetHash);
+    if(!Array.isArray(packet)||packet.length!==1)continue;
+    [calldata]=packet;
+   }
+   if(calldata===undefined ? row.calldataHash!==undefined :
+    typeof calldata!=='string'||!/^0x(?:[0-9a-f]{2})+$/u.test(calldata)||calldata.length>524290||keccak256(calldata)!==row.calldataHash)continue;
    const failed=['failed','cancelled'].includes(row.phase);
    if((!failed||fence.armed)&&timestamp<=row.q.deadline)continue;
    const request={to:pool,data:familyNormalAbi.encodeFunctionData('usedNonce',[row.q.nonce]),blockTag:inventory.blockNumber};
@@ -46,5 +56,12 @@ export async function reconcileFamilyUnsignedReservations({store,resource,invent
    await store.transact(namespace,current=>({next:current.map(item=>
     item.id===row.id&&JSON.stringify(item)===JSON.stringify(row)?{...item,phase:failed?row.phase:'expired-unused'}:item),result:undefined}));
   }
+ }
+ if(!complete||!inventory.complete||inventory.context?.pool!==pool||inventory.context?.generationId!==generationId||!orphanIds.size)return;
+ const current=await Promise.all(sources.map(source=>source.getBlock(inventory.blockNumber)));
+ if(current.some(block=>block?.hash!==inventory.blockHash))return;
+ for(const fence of reservations){
+  signal?.throwIfAborted();
+  if(orphanIds.has(fence.id)&&fence.nullifiers.every(n=>spendable.has(n)))await fences.releaseUnsigned(fence.id);
  }
 }

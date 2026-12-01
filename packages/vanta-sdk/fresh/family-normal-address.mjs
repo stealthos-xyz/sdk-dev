@@ -24,11 +24,13 @@ export function decodeVantaFamilyReceivingAddress(value){
  }catch{fail();}
 }
 
-/** A v1 address carries independently derived public keys, not a proof of
- * possession of both secrets. This candidate guard is deliberately fail-closed
- * until an externally verifiable ownership proof is independently qualified. */
-export function requireLocallyVerifiedRecipient(candidate,owned){
- if(!owned||encodeVantaFamilyReceivingAddress(candidate)!==encodeVantaFamilyReceivingAddress(owned))
-  throw Error('Private payment: recipient ownership proof is unavailable. External private payments are temporarily disabled.');
- return candidate;
+export function requireFamilyRecipientForPool(value,resources){
+ const checked=recipient(value),deployment=resources.deployment;
+ for(const name of ['familyTag','chainId','genesisHash','generationId']){
+  if(checked[name]!==resources[name])throw Error('Payment recipient belongs to a different network or generation.');
+ }
+ for(const name of ['setupId','pool','asset']){
+  if(checked[name]!==deployment[name])throw Error('Payment recipient belongs to a different setup, pool or asset.');
+ }
+ return checked;
 }

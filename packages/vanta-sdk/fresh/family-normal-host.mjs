@@ -1,3 +1,5 @@
+import {createSettlementHistory} from './family-settlement-history.mjs';
+import {journalAnchorCurrent,checkPriorSpendEvidence} from './family-journal-anchor.mjs';
 import {readFamilyLogWindow} from './family-rpc.mjs';
 import{prepareFamilyOperationFeeReview,assertFamilyReviewedFees} from './family-operation-review.mjs';
 import{prepareFamilyNetRoute} from './family-route-review.mjs';
@@ -13,7 +15,9 @@ import {createVantaFamilyPartnerRegistry} from './family-partner-registry.mjs';
 import {createVantaEnhancedFundingRuntime} from './family-enhanced-funding-runtime.mjs';
 import {createFamilyNoteDelivery,normalizeFamilyPrivateMemo,FAMILY_PRIVATE_MEMO_MAX_BYTES} from './family-note-delivery.mjs';
 import {recoverFamilyCanonicalNotes} from './family-note-recovery.mjs';
-import {requireLocallyVerifiedRecipient} from './family-normal-address.mjs';
+import {resolveFamilyDepositRoute} from './family-deposit-route.mjs';
+import {verifyNormalFeeRecipients} from './family-normal-fee-recipients.mjs';
+import {requireFamilyRecipientForPool} from './family-normal-address.mjs';
 import {createFamilySpendFence} from './family-spend-fence.mjs';
 import {selectFamilyPrivateSendNotes} from './family-normal-selection.mjs';
 import {readVantaFamilyProtocolFees} from './family-fee-policy.mjs';
@@ -76,7 +80,8 @@ async function createNormalHost({walletController,store,provider,verificationPro
  if(routed&&!(operation===4?[routes.nativePool,routes.usdcPool].includes(d.pool):d.pool===routes.bnmPool))fail('This asset does not support the selected route.');
  if(!store.scope.endsWith('/'+release.pins.networkId+'/'+r.generationId))fail('Journal belongs to another generation.');
  const word=v=>typeof v==='string'&&/^0x[0-9a-f]{64}$/u.test(v),validCalldata=v=>typeof v==='string'&&/^0x(?:[0-9a-f]{2})+$/u.test(v)&&v.length<=524290;
- const rows=async()=>{const list=await store.read(namespace);if(!Array.isArray(list)||list.length>256||new Set(list.map(r=>r?.id)).size!==list.length)fail('Invalid encrypted journal.');
+ const history=createSettlementHistory(store,namespace,row=>terminal(row)||row.phase==='failed');
+ const rows=async()=>{const list=await history.read();if(!Array.isArray(list)||new Set(list.map(r=>r?.id)).size!==list.length)fail('Invalid encrypted journal.');
   for(const row of list)if(!['stealthos-family-private-send-v1','stealthos-family-private-send-v2'].includes(row?.schema)||row.pool!==d.pool||row.generationId!==r.generationId||
    !/^send_[0-9a-f]{64}$/u.test(row.id??'')||!Array.isArray(row.nullifiers)||row.nullifiers.length<1||row.nullifiers.length>32||
    row.nullifiers.some(n=>!word(n))||new Set(row.nullifiers).size!==row.nullifiers.length||
@@ -96,10 +101,10 @@ async function createNormalHost({walletController,store,provider,verificationPro
   if(routed)for(const row of list){if(row.schema==='stealthos-family-private-send-v2')validateFamilyRoute({routes:routesForRow(row),route:row.route,q:row.q,payer:row.relayWallet,operation});
    if(operation===5&&(!Number.isSafeInteger(row.destinationAnchor?.number)||row.destinationAnchor.number<0||!word(row.destinationAnchor.hash)))fail('Invalid destination anchor.');}return list;};
  const read=async id=>{const row=(await rows()).find(r=>r.id===id);if(!row)fail('Saved transfer not found.');return row;};
- const set=(id,update)=>store.transact(namespace,list=>{const i=list.findIndex(r=>r.id===id);if(i<0)fail('Saved transfer not found.');const next=list.slice();next[i]=update(next[i]);return {next,result:next[i]};});
+ const set=(id,update)=>history.update(list=>{const i=list.findIndex(r=>r.id===id);if(i<0)fail('Saved transfer not found.');const next=list.slice();next[i]=update(next[i]);return {next,result:next[i]};});
  const anchor=async()=>{const [a,b]=await Promise.all([getConfirmedBlock(provider),getConfirmedBlock(verificationProvider)]);
   if(!a?.hash||!b?.hash)fail('Confirmed block unavailable.');const height=Math.min(a.number,b.number),[x,y]=await Promise.all([provider.getBlock(height),verificationProvider.getBlock(height)]);
-  if(x?.hash!==y?.hash)fail('Canonical RPC state differs.');return x;};
+  if(!word(x?.hash)||x.number!==height||y?.number!==height||x.hash!==y.hash)fail('Canonical RPC state differs.');return x;};
  const both=async(name,args,block)=>{const tx={to:d.pool,data:ABI.encodeFunctionData(name,args),blockTag:block.number},[a,b]=await Promise.all([provider.call(tx),verificationProvider.call(tx)]);
   live();if(a!==b)fail('Canonical contract reads disagree.');return ABI.decodeFunctionResult(name,a);};
  const post=async(operation,body)=>{live();const response=await fetcher(new URL('/api/vanta-v8/'+(routed?'routed':'normal')+'/'+operation,origin),{method:'POST',redirect:'error',signal,
@@ -109,9 +114,6 @@ async function createNormalHost({walletController,store,provider,verificationPro
   try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>32768)fail('Fee response exceeds its limit.');chunks.push(value);}}finally{await reader.cancel().catch(()=>{});}
   const bytes=new Uint8Array(size);let n=0;for(const part of chunks){bytes.set(part,n);n+=part.length;}live();const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   if(!response.ok)fail(typeof result.error==='string'&&/^(?:Relayer gas:|Relayer submission:|The private transaction)/u.test(result.error)&&result.error.length<240?result.error:'Relayer authorization is unavailable.');return result;};
- const verifyPaymentRecipient=async recipient=>{
-  if(operation===1){requireLocallyVerifiedRecipient(recipient,await delivery.walletRecipient(wallet));live();}
- };
  const inventory=()=>recoverFamilyCanonicalNotes({provider,verificationProvider,delivery,wallet,deploymentBlock:d.deploymentBlock});
  // Only read-only review may reuse the display checkpoint. Funded preparation
  // and reconciliation always call the independent canonical inventory above.
@@ -149,6 +151,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    // Quote while the user edits; only initialize public software/material.
    // Witnesses and proofs remain behind prepareReviewed after confirmation.
    live();if(typeof input.amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(input.amountAtomic)||BigInt(input.amountAtomic)>=(1n<<120n))fail('Enter a positive supported total amount.');
+   if(operation===1)requireFamilyRecipientForPool(input.recipient,r);
    const gross=BigInt(input.amountAtomic);
    const batchRecipients=input.payments?.length;
    if(privateScope&&!input.privateOutput)fail('A private swap output is required.');
@@ -199,7 +202,8 @@ async function createNormalHost({walletController,store,provider,verificationPro
    const batch=payments?{recipients:payments.map(row=>row.recipient),amounts:payments.map(row=>row.amountAtomic)}:undefined;
    const recipient=operation===0&&!batch?getAddress(input.recipient).toLowerCase():input.recipient;
    live();if(busy)fail('Another transfer is in progress.');busy=true;let id,reserved=false,saved=false;
-   try{await verifyPaymentRecipient(recipient);await enabled();if(typeof amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||BigInt(amountAtomic)>=(1n<<120n))fail('Enter a positive supported amount.');
+   try{if(operation===1)requireFamilyRecipientForPool(recipient,r);
+    await enabled();if(typeof amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||BigInt(amountAtomic)>=(1n<<120n))fail('Enter a positive supported amount.');
     const [,recovered,blocked]=await Promise.all([verifyOperation(),inventory(),fences.blocked()]);const initial=selectFamilyPrivateSendNotes(recovered,blocked,BigInt(expectedReview.totalDebitAtomic)+(operation===1?1n:2n),gas.width);
     if(!initial)fail('Insufficient unlocked private balance.');
     const requestRoute=routed?{operation,receiver:getAddress(input.receiver).toLowerCase(),amount:amountAtomic,
@@ -221,6 +225,13 @@ async function createNormalHost({walletController,store,provider,verificationPro
      prequote=await post('prequote',prequoteBody(selected));
     if(routed)for(const key of Object.keys(requestRoute))if(prequote.route?.[key]!==requestRoute[key])fail('Route authorization changed the requested limits or recipient.');
     if(expectedReview)assertFamilyReviewedFees(expectedReview,{amountAtomic,protocolFeeAtomic:protocolDue.toString(),partnerFeeAtomic:partnerDue.toString(),gasReserveAtomic:gasDue.toString(),totalDebitAtomic:(n+protocolDue+partnerDue+gasDue).toString(),feePolicyHash:policy.policyHash,partnerId:membership.partnerId,policyVersion:membership.version.toString(),receiverCommitment:membership.receiverCommitment.toString(),authorizationKey:membership.authorizationKey.toString()});
+    if(prequote.relayWallet!==gas.relayWallet||BigInt(prequote.gasReserveAtomic)!==gasDue||
+      BigInt(prequote.partnerHandleId)!==BigInt(membership.basePartnerId)||
+      (protocol>BigInt(prequote.minimumProtocolFee)?protocol:BigInt(prequote.minimumProtocolFee))!==protocolDue)
+     fail('The fee quote changed. Review the fees again.');
+    await verifyNormalFeeRecipients({routes:prequote.routes,amounts:[protocolDue,partnerDue,gasDue],partnerHandle,resources:r,
+     resolve:handle=>resolveFamilyDepositRoute({release,resources:r,asset,handle,provider,verificationProvider,relayerUrl,fetcher,signal,anchor:block})});
+    live();
     const plan=await (routed?prepareFamilyRoutedPlan:operation===0?prepareFamilyWithdrawalPlan:prepareFamilyPrivateSendPlan)({wallet,funding,delivery,domain,selected,inventory:recovered,membership,protocolPolicy:policy,prequote,
      recipient:batch?prequote.withdrawal?.recipient:routed?prequote.escrow:recipient,amountAtomic,memo,
      relayerWallet:batch?payout.gateway:routed?transactionTarget:prequote.relayWallet,operation,route:prequote.route,signal});
@@ -229,9 +240,9 @@ async function createNormalHost({walletController,store,provider,verificationPro
     if(routed)validateFamilyRoute({routes,route:plan.route,q:plan.q,payer:prequote.relayWallet,operation});
     const destinationAnchor=operation===5?await bridgeMonitor().anchor():undefined;
     id='send_'+hexlify(randomBytes(32)).slice(2);const nullifiers=selected.notes.map(n=>n.nullifier);
+    await history.update(list=>{if(list.filter(row=>!terminal(row)&&row.phase!=='failed').length>=256)fail('Private transfer journal is full.');return {next:[...list,safe({schema:'stealthos-family-private-send-v2',id,pool:d.pool,generationId:r.generationId,relayWallet:prequote.relayWallet,prequoteToken:prequote.token,
+     authenticatedFeeRoutes:true,phase:'proving',q:plan.q,review:plan.review,...(batch?{batch}:{}),...(routed?{route:plan.route}:{}),...(input.privateOutput?{privateOutput:input.privateOutput}:{}),...(destinationAnchor?{destinationAnchor}:{}),nullifiers,anchorBlock:block.number})],result:undefined};});saved=true;
     await fences.reserve({id,nullifiers});reserved=true;
-    await store.transact(namespace,list=>{if(list.length>=256)fail('Private transfer journal is full.');return {next:[...list,safe({schema:'stealthos-family-private-send-v2',id,pool:d.pool,generationId:r.generationId,relayWallet:prequote.relayWallet,prequoteToken:prequote.token,
-     phase:'proving',q:plan.q,review:plan.review,...(batch?{batch}:{}),...(routed?{route:plan.route}:{}),...(input.privateOutput?{privateOutput:input.privateOutput}:{}),...(destinationAnchor?{destinationAnchor}:{}),nullifiers,anchorBlock:block.number})],result:undefined};});saved=true;
     const signed=await post('quote',{prequoteToken:prequote.token,quote:plan.q}),signer=(await both('feeSigner',[],block))[0];
     if(signed.digest!==plan.digest||recoverAddress(plan.digest,signed.signature).toLowerCase()!==signer.toLowerCase())fail('Fee signature differs from the deployed pool signer.');
     const canonical=(await both('normalQuoteDigest',[plan.q],block))[0];if(canonical!==plan.digest)fail('Fee quote digest differs from the pool.');
@@ -245,28 +256,40 @@ async function createNormalHost({walletController,store,provider,verificationPro
    let unsigned;
    try{await enabled();let row=await read(preparedId);if(Boolean(row.batch)!==batch||row.phase!=='prepared')fail('Reconcile the saved transfer before retrying.');
     unsigned=row;
-    await verifyPaymentRecipient(row.review.recipient);
+    if(operation===1)requireFamilyRecipientForPool(row.review.recipient,r);
     if(row.schema!=='stealthos-family-private-send-v2')fail('Cancel this earlier wallet-paid review and review a new relayed transaction.');
+    if(row.authenticatedFeeRoutes!==true)fail('This saved review predates fee recipient verification. Cancel it and review the payment again.');
     if(!row.batch)await simulate(row);
     if(await approvePrivateSend(review(row))!==true)fail('Transfer approval declined.');
     live();await simulate(row);
-    await fences.armForSubmission(preparedId);unsigned=null;row=await set(preparedId,r=>({...r,phase:'submitting'}));
+    await checkPriorSpendEvidence({store,pool:d.pool,generationId:r.generationId,nullifiers:row.nullifiers,head:await anchor(),provider,verificationProvider,fences});
+    live();await fences.armForSubmission(preparedId);unsigned=null;row=await set(preparedId,r=>({...r,phase:'submitting'}));
     const sent=await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata});
     if(!/^0x[0-9a-f]{64}$/iu.test(sent?.transactionHash??''))fail('Submission outcome is uncertain; reconcile before continuing.');
     row=await set(preparedId,r=>({...r,transactionHash:sent.transactionHash.toLowerCase()}));
     return row.batch?review(row):api.reconcile({preparedId});
    }catch(error){if(unsigned){await fences.releaseUnsigned(preparedId);await set(preparedId,r=>r.phase==='prepared'?{...r,phase:'failed'}:r);}throw error;}finally{busy=false;}},
-  async reconcile({preparedId,transactionHash,batch=false}){live();let row=await read(preparedId);if(Boolean(row.batch)!==batch)fail('Saved transfer type differs.');if(terminal(row))return review(row);
-   if(row.schema==='stealthos-family-private-send-v2'&&row.phase==='submitting'&&!row.transactionHash){const status=await post('status',{prequoteToken:row.prequoteToken,calldata:row.calldata});
+  async reconcile({preparedId,transactionHash,batch=false}){live();let row=await read(preparedId);if(Boolean(row.batch)!==batch)fail('Saved transfer type differs.');if(terminal(row)){
+    if(row.phase==='cancelled'||!row.calldata)return review(row);
+    if(await journalAnchorCurrent(row.receiptAnchor,await anchor(),provider,verificationProvider))return review(row);
+    const previous=row;
+    await fences.guardRecovery(preparedId,row.nullifiers);
+    row=await set(preparedId,current=>{
+     if(current.phase!==previous.phase||current.receiptAnchor?.hash!==previous.receiptAnchor?.hash)fail('Transfer status changed. Reconcile again.');
+     const {receiptAnchor,scanAnchor,scanBlock,messageId,delivery,sourceBlock,outputAmountAtomic,deliveryFeeAtomic,...rest}=current;
+     return {...rest,phase:'submitting',recoveryOnly:true};
+    });
+   }
+   if(row.schema==='stealthos-family-private-send-v2'&&row.phase==='submitting'&&!row.transactionHash&&!row.recoveryOnly){const status=await post('status',{prequoteToken:row.prequoteToken,calldata:row.calldata});
     let hash=status.transactionHash;
-    if(!hash&&status.state==='not-submitted'){
+    if(!hash&&!row.recoveryOnly&&row.authenticatedFeeRoutes===true&&status.state==='not-submitted'){
      const now=await provider.getBlock('latest');
      if(now?.timestamp<row.q.deadline-15){
-      if(operation!==1)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
-      else {
-       let verified=false;try{await verifyPaymentRecipient(row.review.recipient);verified=true;}catch{/* keep reconciliation read-only for unbound recipients */}
-       if(verified)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
+      let validRoute=true;
+      if(operation===1){
+       try{requireFamilyRecipientForPool(row.review.recipient,r);}catch{validRoute=false;}
       }
+      if(validRoute)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
      }
     }
     if(hash){if(!word(hash))fail('Invalid relayer transaction hash.');row=await set(preparedId,r=>({...r,transactionHash:hash}));}}
@@ -326,21 +349,33 @@ async function createNormalHost({walletController,store,provider,verificationPro
        row=await set(preparedId,r=>({...r,messageId:e.messageId,deliveryFeeAtomic:e.deliveryFee.toString(),outputAmountAtomic:e.outputAmount.toString(),sourceBlock:receipt.blockNumber}));
       }
      }
-     row=await set(preparedId,r=>({...r,phase:receipt.status===1?'finalized':'failed-finalized'}));await fences.finish(preparedId);return review(row);}
+     row=await set(preparedId,r=>({...r,phase:receipt.status===1?'finalized':'failed-finalized',receiptAnchor:{number:receipt.blockNumber,hash:receipt.blockHash}}));await fences.finish(preparedId);return review(row);}
    }
    const [latest,other]=await Promise.all([provider.getBlock('latest'),verificationProvider.getBlock('latest')]);
    if(block.timestamp>row.q.deadline&&Math.min(latest.timestamp,other.timestamp)>row.q.deadline&&(await both('usedNonce',[row.q.nonce],block))[0]===false){
     for(const nf of row.nullifiers)if((await both('nullifierSpent',[nf],block))[0]!==false)fail('An input was consumed; recover its canonical transaction.');
-    row=await set(preparedId,r=>({...r,phase:'expired-unused'}));await fences.finish(preparedId);}
+    row=await set(preparedId,r=>({...r,phase:'expired-unused',receiptAnchor:{number:block.number,hash:block.hash}}));await fences.finish(preparedId);}
    return review(row);
   },
   async monitorDelivery({preparedId}){live();let row=await read(preparedId);
+   if(operation===5&&row.phase==='finalized'){await api.reconcile({preparedId});row=await read(preparedId);}
    if(operation!==5||row.phase!=='finalized'||!row.messageId)fail('Finalize the bridge source transaction before checking destination delivery.');
    const delivery=await bridgeMonitor().monitor({messageId:row.messageId,receiver:row.route.receiver,amountAtomic:row.route.amount,
     start:row.destinationAnchor,scanBlock:row.delivery?.scanBlock,scanAnchor:row.delivery?.scanAnchor,previousFailure:row.delivery?.phase==='delivery-failed'?row.delivery:undefined});live();row=await set(preparedId,r=>({...r,delivery}));return review(row);},
   async cancel({preparedId}){live();const row=await read(preparedId);if(!['prepared','failed'].includes(row.phase))fail('A submitted transfer cannot be cancelled.');
    await fences.releaseUnsigned(preparedId);return review(await set(preparedId,r=>({...r,phase:'cancelled'})));},
-  async list(){live();return Object.freeze((await rows()).map(review));},
+  async list({cached=false}={}){live();const result=[],checked=new Map();let head;
+   for(const row of await rows()){
+    if(!cached&&terminal(row)&&row.calldata&&row.phase!=='cancelled'){
+     head??=await anchor();
+     const key=JSON.stringify(row.receiptAnchor??null);
+     if(!checked.has(key))checked.set(key,await journalAnchorCurrent(row.receiptAnchor,head,provider,verificationProvider));
+     if(!checked.get(key)){result.push(await api.reconcile({preparedId:row.id,batch:Boolean(row.batch)}));continue;}
+    }
+    result.push(review(row));
+   }
+   return Object.freeze(result);
+  },
   async privateOutputRuntime(){live();if(operation!==4)fail('Not a swap runtime.');return {resources:r,engine:await funding.noteEngine(),rowKeys:(start,count)=>funding.rowKeys(start,count)};},
   async privateOutputAuthority({preparedId}){
    live();const row=await read(preparedId);if(operation!==4)fail('Not a swap runtime.');

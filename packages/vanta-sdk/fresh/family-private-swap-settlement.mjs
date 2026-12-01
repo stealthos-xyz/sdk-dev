@@ -91,8 +91,9 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   if(!a||!b||a.blockNumber>block.number)return null;
   if(a.blockHash!==b.blockHash||a.status!==b.status||!tx||!tx2||tx.data!==tx2.data||tx.to?.toLowerCase()!==scope.gateway||
    tx2.to?.toLowerCase()!==scope.gateway||tx.chainId!==BigInt(domain.chainId)||tx2.chainId!==BigInt(domain.chainId)||tx.value!==0n||tx2.value!==0n)fail('Output transaction differs.');
-  const at=await provider.getBlock(a.blockNumber);if(at?.hash!==a.blockHash)fail('Output transaction is not canonical.');
+  const at=await pair(p=>p.getBlock(a.blockNumber));if(!a.blockHash||a.blockNumber!==b.blockNumber||at.some(v=>v?.hash!==a.blockHash))fail('Output transaction is not canonical.');
   if(a.status!==1)return save({...record,phase:'output-retryable',transactionHash:undefined,calldata:undefined});
+  if(!credit.claimed)return null;
   const claim=inspectPrivateSwapOutputClaim(scope,tx.data,credit);if(tx.from?.toLowerCase()!==claim.relayer.toLowerCase()||tx2.from?.toLowerCase()!==claim.relayer.toLowerCase()||claim.creditId!==record.creditId||claim.reimbursement!==0n||
    (record.calldata&&tx.data!==record.calldata))fail('The output claim differs from the approved settlement.');
   const q=claim.q,cm=claim.deposit.args[1][0],envelope=claim.deposit.args[2][0];
@@ -100,7 +101,24 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   const aa=match(a),bb=match(b);if(aa.length!==1||bb.length!==1||aa[0].data!==bb[0].data||JSON.stringify(aa[0].topics)!==JSON.stringify(bb[0].topics))fail('The destination note is missing.');
   const emitted=events.parseLog(aa[0]).args;if(emitted.commitment!==cm||emitted.epoch!==q.epoch||emitted.envelopeHash!==keccak256(envelope)||emitted.encryptedEnvelope!==envelope)fail('The destination note differs.');
   const owned=await delivery.decrypt({wallet,envelope,commitment:'0x'+cm.toString(16).padStart(64,'0')});if(!owned||BigInt(owned.note.amount_units)!==q.gross)fail('The destination note cannot be recovered by this wallet.');
-  return save({...record,phase:'finalized',transactionHash:hash,outputAmountAtomic:q.gross.toString(),confirmedBlock:a.blockNumber});
+  if((await pair(p=>p.getBlock(block.number))).some(v=>v?.hash!==block.hash))fail('Output confirmation block changed.');
+  live();return save({...record,phase:'finalized',transactionHash:hash,outputAmountAtomic:q.gross.toString(),confirmedBlock:a.blockNumber,confirmedBlockHash:a.blockHash});
+ }
+ async function refreshFinal(record,credit,block){
+  if(credit.claimed&&record.confirmedBlockHash&&record.confirmedBlock<=block.number){
+   const blocks=await pair(p=>p.getBlock(record.confirmedBlock));
+   if(blocks.every(value=>value?.hash===record.confirmedBlockHash))return record;
+  }
+  const reopened={...record,phase:'output-pending',transactionHash:undefined,outputAmountAtomic:undefined,confirmedBlock:undefined,confirmedBlockHash:undefined};
+  if(credit.claimed){
+   const current=record.transactionHash&&await pair(p=>p.getTransactionReceipt(record.transactionHash));
+   const receipt=current?.[0];
+   const canonical=receipt&&receipt.blockNumber<=block.number&&current[1]?.blockHash===receipt.blockHash&&
+    (await pair(p=>p.getBlock(receipt.blockNumber))).every(at=>at?.hash===receipt.blockHash);
+   const verified=await confirm(canonical?record:reopened,credit,block);
+   if(verified)return verified;
+  }
+  return save(reopened);
  }
  async function settle(creditId,base,sourceId,sourceBlock){
   if(pending.has(creditId))return pending.get(creditId);
@@ -111,7 +129,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    let record=await readCredit(creditId)??{creditId,sourceId,sourceBlock,generationId:scope.generationId,pool:output.pool,base,phase:'output-pending'};
     if(record.pool!==output.pool)fail('Saved output belongs to another pool.');
     if(record.phase==='reserved')record={...record,base,sourceBlock,phase:'output-pending'};
-   if(record.phase==='finalized')return record;
+   if(record.phase==='finalized')return refreshFinal(record,credit,block);
    const done=await confirm(record,credit,block);if(done?.phase==='finalized')return done;if(done)record=done;
    if(credit.claimed)fail('The destination credit was claimed without a recoverable canonical note.');
    if(record.calldata){const status=await post('output-status',{calldata:record.calldata});
@@ -210,7 +228,17 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    // Reading history never submits a return or waits for screening. Explicit
    // reconciliation owns settlement; cached reads use only encrypted journals.
    if(!cached)await discover();
-   const list=await source.list(),known=await records(),result=[];
+   const list=await source.list({cached}),known=await records(),result=[];
+   if(!cached){
+    const finals=known.filter(record=>record.pool===output.pool&&record.base&&record.phase==='finalized');
+    if(finals.length){
+     const block=await anchor();
+     for(const summary of finals){
+      const record=await readCredit(summary.creditId);
+      known[known.indexOf(summary)]=record.phase==='finalized'?await refreshFinal(record,await creditAt(record.creditId,block),block):record;
+     }
+    }
+   }
    for(const row of list){const authority=await source.privateOutputAuthority({preparedId:row.preparedId});
     if(!authority.privateOutput){result.push(row);continue;}
     const record=known.find(r=>r.creditId===familyRouteHash(scope.gateway,authority.route));

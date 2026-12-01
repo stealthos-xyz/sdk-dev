@@ -66,5 +66,9 @@ for(const {count,alreadySettled} of [{count:255,alreadySettled:false},{count:256
  assert.equal(mixed.find(r=>r.preparedId==='public-swap').privateOutput,undefined,'A public output must never be credited or relabelled as private');
  assert.equal(d.args[0].partnerFeeCap,0n);assert.equal(d.args[0].protocolFeeCap,0n);assert.equal(c.args[4],0n);
  const other=await derivePrivateSwapOutputSigner(wallet,scope,{pool,salt:id('other')});assert.notEqual(other.owner,route.owner);
+ claimed=false;transaction=null;receipt=null;const before=posts.length;
+ assert.equal((await host.list()).find(r=>r.preparedId==='intent1').phase,'private-output-pending');
+ assert.equal(posts.length,before);
+ assert.equal(rows.get(namespace).find(r=>r.creditId===own.creditId).transactionHash,undefined);
 });
 const row0={a:{x:0,y:0},u:{x:0,y:0},aCompressed:id('a'),uCompressed:id('u'),siblings:Array(16).fill(id('sibling'))};

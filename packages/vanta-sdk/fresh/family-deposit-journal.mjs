@@ -18,7 +18,7 @@ function compact(row){
    outputs:plan.outputs.slice(0,3).map(String),
    envelopeHashes:plan.encryptedOutputs.slice(0,3).map(value=>keccak256(value))
   }:undefined;
- if(!evidence&&row.phase==='finalized')return row;
+ if(!evidence&&!['insufficient-funds','submission-rejected'].includes(row.failure))return row;
  return {...rest,...(evidence?{receiptEvidence:evidence}:{}),session:{subjectId:session.subjectId,sessionId:session.sessionId},
   plan:{quote:{partnerFeeCap:plan.quote.partnerFeeCap},ownedNote:{amount_units:plan.ownedNote.amount_units}}};
 }
@@ -54,12 +54,21 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
     const next=[...rows,{...record,schema:"vanta-family-kzg-deposit-v1",networkId,generationId,pool,phase:"prepared",transactionHash:null}];check(next);
     return {next,result:undefined};});
    const got=await read(record.preparedId);if(JSON.stringify(got.plan)!==JSON.stringify(record.plan))throw Error("Deposit reservation readback differs.");return got;},
-  async arm(preparedId,session){return mutate(rows=>{
+  async arm(preparedId,session,verifyCheckpoint){
+   const released=new Set(),scope=row=>row.session.subjectId===session.subjectId&&row.session.sessionId===session.sessionId;
+   const needsEvidence=row=>['expired-unused','failed'].includes(row.phase)&&row.failure!=='submission-rejected';
+   const key=row=>JSON.stringify([row.preparedId,row.phase,row.receiptAnchor?.number,row.receiptAnchor?.hash]);
+   if(verifyCheckpoint){
+    for(const row of check(await store.read(namespace))){
+     if(scope(row)&&needsEvidence(row)&&row.receiptAnchor&&await verifyCheckpoint(row.receiptAnchor))released.add(key(row));
+    }
+   }
+   return mutate(rows=>{
    const r=rows.find(row=>row.preparedId===id(preparedId));
    if(!r||r.phase!=="prepared"||r.session.subjectId!==session.subjectId||r.session.sessionId!==session.sessionId||
       r.deadline<=Math.floor(Date.now()/1000))throw Error("Deposit is not eligible for one submission.");
    const spent=rows.filter(row=>row.session.subjectId===session.subjectId&&row.session.sessionId===session.sessionId&&
-    (["broadcast-uncertain","finalized"].includes(row.phase)||row.everFinalized===true)).reduce((n,row)=>n+BigInt(row.amountAtomic),0n);
+    (["broadcast-uncertain","finalized"].includes(row.phase)||row.everFinalized===true||needsEvidence(row)&&(verifyCheckpoint?!released.has(key(row)):row.failure==='user-rejected'))).reduce((n,row)=>n+BigInt(row.amountAtomic),0n);
    if(spent+BigInt(r.amountAtomic)>BigInt(session.maximumSessionDebitAtomic))throw Error("Deposit session budget exceeded.");
    const next=rows.map(row=>row===r?{...r,phase:"broadcast-uncertain"}:row);return {next,result:undefined};});},
   async recordInsufficientFunds(preparedId){return recordRejection(preparedId,'INSUFFICIENT_FUNDS');},
@@ -73,7 +82,7 @@ export function createFamilyDepositJournal({store,networkId,generationId,pool}){
     const row=rows.find(item=>item.preparedId===id(expected.preparedId));
     if(!row||row.phase!==expected.phase||row.transactionHash!==expected.transactionHash||
        row.receiptAnchor?.hash!==expected.receiptAnchor?.hash||row.receiptAnchor?.number!==expected.receiptAnchor?.number)throw Error('Deposit status changed; reconcile again.');
-    const {receiptAnchor:previousAnchor,...rest}=row;
+    const {receiptAnchor:previousAnchor,failure:previousFailure,...rest}=row;
     const next={...rest,phase,...(transactionHash?{transactionHash}:{}),
      ...(receiptAnchor?{receiptAnchor}:{}),
      ...(row.everFinalized||row.phase==='finalized'||phase==='finalized'?{everFinalized:true}:{})};

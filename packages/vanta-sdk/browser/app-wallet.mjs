@@ -2,9 +2,9 @@
 import { depositWalletSubmissionCode, readDepositFailure, depositFailure, publicDepositFailure, uncertainDepositSubmission, DEPOSIT_SUBMISSION_REJECTED } from "../fresh/family-deposit-errors.mjs";
 import { matchesFamilyDepositApproval } from "../fresh/family-deposit-approval.mjs";
 import { encodeVantaFamilyReceivingAddress, decodeVantaFamilyReceivingAddress } from "../fresh/family-normal-address.mjs";
-import { SDK_TRANSACTION_CONFIRMATIONS } from "../fresh/transaction-confirmations.mjs";
+import { approvalRpc, reconcileTokenApproval } from "../fresh/family-token-approval-recovery.mjs";
 import { createFamilyTokenApprovalJournal } from "../fresh/family-token-approval-journal.mjs";
-import { getAddress as getAddress3, getBytes, toBeHex, keccak256 as keccak2562, Interface } from "ethers";
+import { getAddress as getAddress3, getBytes, toBeHex, keccak256 as keccak2562 } from "ethers";
 import { getCompiledFamilyEvmRelease as getCompiledFamilyEvmRelease2 } from "../fresh/family-network.mjs";
 import { getCompiledVantaFamilyProofResources } from "../fresh/family-proof-resources.mjs";
 import { familyBridgeRoutes } from "../fresh/family-bridge-gateway.mjs";
@@ -114,6 +114,33 @@ function activityAsset(options) {
 }
 var PATH = /^\/api\/vanta-v8\/(?:enhanced\/(session|quote|prepare|prepare-batch|terms|bind|bind-batch|sign|submit|monitor|recover|settlement)|deposit\/(route|clearance)|handles\/(submit|status)|(?:normal|routed)\/(gas|prequote|quote|submit|status)|routed\/(output-relayer|output-submit|output-status))$/u;
 var unavailable = (code = "SESSION_EXPIRED") => Object.assign(Error(code === "NOT_READY" ? "The private wallet release is awaiting qualification." : code === "RUNTIME_UNAVAILABLE" ? "The private wallet could not be unlocked or its runtime could not be verified." : "Unlock the connected wallet to continue."), { code });
+function createWalletSecretGrant(name, ui) {
+  if (!["create", "unlock", "restore", "autoUnlock"].includes(name)) throw unavailable();
+  let password = ui.password, phrase = ui.phrase, confirm = ui.confirm;
+  let passwordUsed = false;
+  return {
+    take(kind, value) {
+      if (name === "autoUnlock") throw unavailable();
+      if (kind === "password" && !passwordUsed && typeof password === "string") {
+        passwordUsed = true;
+        const result = password;
+        password = void 0;
+        return result;
+      }
+      if (kind === "restorePhrase" && name === "restore" && passwordUsed && typeof phrase === "string" && phrase) {
+        const result = phrase;
+        phrase = void 0;
+        return result;
+      }
+      if (kind === "confirmBackup" && name === "create" && passwordUsed && confirm && typeof value === "string") {
+        const approve = confirm;
+        confirm = void 0;
+        return approve(value);
+      }
+      throw unavailable();
+    }
+  };
+}
 async function createStealthOSAppWallet(input) {
   if (!input.provider || typeof input.provider.request !== "function")
     throw Error("Open your already connected wallet before using its private balance.");
@@ -131,12 +158,13 @@ async function createStealthOSAppWallet(input) {
   if (new URL(origin).protocol !== "https:") throw Error("The private wallet requires HTTPS.");
   let worker = null, port = null, session = null;
   let sessionBearer = null;
-  let disposed = false, openingWallet = false, revision = 0, nextId = 0, secretUi = null;
+  let disposed = false, openingWallet = false, revision = 0, nextId = 0;
+  let secretGrant = null;
   let activeConsentIntentId = null, consentAttempted = false;
   let activeHandleName = null, handleSubmissionAttempted = false;
   const depositReviews = /* @__PURE__ */ new Map();
   const paymentQuotes = /* @__PURE__ */ new Map();
-   let approvingPaymentAsset = false;
+  let approvingPaymentAsset = false;
   let paymentContext = null;
   let activeDepositId = null, depositApprovalAttempted = false, depositApproved = false, depositSubmissionAttempted = false;
   const sendReviews = /* @__PURE__ */ new Map();
@@ -160,7 +188,7 @@ async function createStealthOSAppWallet(input) {
     worker = null;
     port?.close();
     port = null;
-    secretUi = null;
+    secretGrant = null;
     opened = null;
     session = null;
     sessionBearer = null;
@@ -273,11 +301,12 @@ async function createStealthOSAppWallet(input) {
         if (session !== current || current.expiresAt <= Date.now() / 1e3) throw unavailable();
         let result;
         const depositContext = opened?.context ?? paymentContext;
-        if (data.kind === "password" && secretUi) result = secretUi.password;
-        else if (data.kind === "restorePhrase" && secretUi?.phrase) result = secretUi.phrase;
-        else if (data.kind === "confirmBackup" && secretUi?.confirm && typeof data.value === "string")
-          result = await secretUi.confirm(data.value);
-        else if (data.kind === "relayFetch" && typeof data.value?.path === "string")
+        if (["password", "restorePhrase", "confirmBackup"].includes(data.kind)) {
+          const grant = secretGrant;
+          if (!grant || await selected() !== current.wallet || await authorization() !== sessionBearer || secretGrant !== grant || active !== revision || session !== current || current.expiresAt <= Date.now() / 1e3) throw unavailable();
+          result = await grant.take(data.kind, data.value);
+          if (secretGrant !== grant || active !== revision || session !== current || port !== target || current.expiresAt <= Date.now() / 1e3) throw unavailable();
+        } else if (data.kind === "relayFetch" && typeof data.value?.path === "string")
           result = await authFetch(data.value.path, data.value.body, current.wallet, data.value.headers);
         else if ((data.kind === "handleStatus" || data.kind === "handleSubmit" && activeHandleName && !handleSubmissionAttempted) && opened) {
           const request = data.value, pin = release.lock.contracts.find((c) => c.name === "handle-registry");
@@ -345,7 +374,7 @@ async function createStealthOSAppWallet(input) {
               value: toBeHex(BigInt(tx.value))
             }] });
           } catch (error) {
-            const code = depositWalletSubmissionCode(error);
+            const code = depositWalletSubmissionCode(error, false);
             if (active === revision) target.postMessage({
               id: data.id,
               ok: false,
@@ -401,11 +430,12 @@ async function createStealthOSAppWallet(input) {
       throw error;
     }
   }
-  const command = (name, payload = {}) => {
+  const command = (name, payload = {}, ui) => {
     const started = revision;
     const quoteCommand = ["quoteDeposit", "quoteWithdrawal", "quotePrivateSend", "quoteRouteFees", "quotePublicBatch"].includes(name), quoteStamp = quoteCommand ? ++quoteRevision : quoteRevision;
     if (/^(quote|prepare|authorize|execute)/u.test(name) || name === "selectAsset") {
-      recoveryRevision++; if (runningRecovery) worker?.postMessage({ kind: "pauseDisplayRecovery" });
+      recoveryRevision++;
+      if (runningRecovery) worker?.postMessage({ kind: "pauseDisplayRecovery" });
     }
     const recoveryStamp = recoveryRevision;
     const operation = queue.then(async () => {
@@ -465,7 +495,10 @@ async function createStealthOSAppWallet(input) {
         if (!pool || !opened) throw unavailable();
         historyRelayContext = { networkId: release2.pins.networkId, generationId: release2.pins.generationId, pool: pool.pool };
       }
+      const grant = ui ? createWalletSecretGrant(name, ui) : null;
+      if (grant && secretGrant) throw unavailable("STATE_CHANGED");
       try {
+        if (grant) secretGrant = grant;
         if (name === "recoverNotes") {
           if (recoveryStamp !== recoveryRevision) throw Object.assign(Error("Balance recovery paused for a transaction."), { code: "RECOVERY_SUPERSEDED" });
           runningRecovery = true;
@@ -474,7 +507,8 @@ async function createStealthOSAppWallet(input) {
         if (started !== revision) throw unavailable();
         return result;
       } finally {
-        if (name === 'recoverNotes') runningRecovery = false;
+        if (grant && secretGrant === grant) secretGrant = null;
+        if (name === "recoverNotes") runningRecovery = false;
         historyRelayContext = null;
         if (signing) {
           activeConsentIntentId = null;
@@ -515,11 +549,9 @@ async function createStealthOSAppWallet(input) {
     openingWallet = true;
     try {
       await start();
-      secretUi = ui;
-      opened = await command(name);
+      opened = await command(name, {}, ui);
       return opened;
     } finally {
-      secretUi = null;
       openingWallet = false;
     }
   };
@@ -530,12 +562,11 @@ async function createStealthOSAppWallet(input) {
   });
   const pagehide = () => stop("background");
   window.addEventListener("pagehide", pagehide);
-  const approveDepositAsset = async ({ quoteId }) => {
+  const approveDepositAsset = async ({ quoteId, approvalTransactionHash }) => {
     const quote = paymentQuotes.get(quoteId), current = session, started = revision;
     const context = paymentRecipient ? paymentContext : opened?.context;
     if (!context || !current || !quote || approvingPaymentAsset || quote.deadline <= Date.now() / 1e3 || getAddress3(quote.payer) !== getAddress3(current.wallet) || getAddress3(quote.pool) !== getAddress3(context.pool) || getAddress3(quote.asset) !== getAddress3(context.assetAddress) || paymentRecipient && quote.recipient !== recipientAddress) throw unavailable();
     if (BigInt(quote.asset) === 0n) return { transactionHash: null };
-    const abi = new Interface(["function allowance(address,address) view returns(uint256)", "function approve(address,uint256) returns(bool)"]);
     const bearer = sessionBearer;
     const assertCurrentSync = () => {
       if (disposed || session !== current || started !== revision || !bearer || sessionBearer !== bearer || current.expiresAt <= Date.now() / 1e3 || quote.deadline <= Date.now() / 1e3 || paymentQuotes.get(quoteId) !== quote || (paymentRecipient ? paymentContext : opened?.context) !== context) throw unavailable();
@@ -545,93 +576,26 @@ async function createStealthOSAppWallet(input) {
       if (await selected() !== current.wallet || await authorization() !== bearer) throw unavailable();
       assertCurrentSync();
     };
-    const allowance = async () => {
-      await assertCurrent();
-      const raw = await input.provider.request({ method: "eth_call", params: [{ to: quote.asset, data: abi.encodeFunctionData("allowance", [current.wallet, quote.pool]) }, "latest"] });
-      return BigInt(abi.decodeFunctionResult("allowance", String(raw))[0]);
-    };
-    const quantity = (value) => typeof value === "string" && /^0x[0-9a-f]+$/iu.test(value);
-    const canonicalApproval = async (hash) => {
-      const rpc = async (method, params = []) => {
-        const response = await fetch(input.rpcUrl, {
-          method: "POST",
-          credentials: "omit",
-          redirect: "error",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-          signal: AbortSignal.timeout(1e4)
-        });
-        const text = await response.text();
-        if (!response.ok || text.length > 1024 * 1024) throw Error("Token approval confirmation RPC is unavailable. No approval was resent.");
-        const value = JSON.parse(text);
-        if (value?.jsonrpc !== "2.0" || value.id !== 1 || value.error || !Object.hasOwn(value, "result")) throw Error("Token approval confirmation RPC returned an invalid response. No approval was resent.");
-        return value.result;
-      };
-      await assertCurrent();
-      const [network, genesis] = await Promise.all([rpc("eth_chainId"), rpc("eth_getBlockByNumber", ["0x0", false])]);
-      if (!quantity(network) || BigInt(network) !== BigInt(chainId) || genesis?.hash?.toLowerCase() !== release.pins.genesisHash.toLowerCase()) throw Error("Token approval confirmation RPC belongs to a different network.");
-      const receipt = await rpc("eth_getTransactionReceipt", [hash]);
-      if (!receipt) return null;
-      if (!quantity(receipt.blockNumber)) throw Error("Token approval confirmation is missing its mined block number.");
-      const [tx, block, head] = await Promise.all([rpc("eth_getTransactionByHash", [hash]), rpc("eth_getBlockByNumber", [receipt.blockNumber, false]), rpc("eth_blockNumber")]);
-      await assertCurrent();
-      if (!tx || !block) return null;
-      if (tx.hash?.toLowerCase() !== hash.toLowerCase() || receipt.transactionHash?.toLowerCase() !== hash.toLowerCase()) throw Error("Token approval confirmation returned a different transaction hash.");
-      return { receipt, tx, block, head };
-    };
     approvingPaymentAsset = true;
     let journal;
     try {
-      journal = await createFamilyTokenApprovalJournal({ chainId, genesisHash: release.pins.genesisHash.toLowerCase(), wallet: current.wallet, token: quote.asset, spender: quote.pool });
-      await assertCurrent();
-      let saved = await journal.read();
-      if (!saved && await allowance() >= BigInt(quote.amountAtomic)) return { transactionHash: null };
-      if (!saved) {
-        const reserved = await journal.reserve(quote.amountAtomic);
-        saved = reserved.record;
-        if (reserved.created) {
-          let invoked = false;
-          try {
-            await assertCurrent();
-            assertCurrentSync();
-            invoked = true;
-            const hash = await input.provider.request({ method: "eth_sendTransaction", params: [{ chainId: toBeHex(chainId), from: current.wallet, to: quote.asset, data: saved.data, value: "0x0" }] });
-            if (typeof hash !== "string" || !/^0x[0-9a-f]{64}$/iu.test(hash)) throw Error("Token approval outcome is uncertain. Check your wallet activity before continuing.");
-            saved = await journal.attach(saved, hash.toLowerCase());
-          } catch (error) {
-            if (!invoked) await journal.clear(saved);
-            throw error;
-          }
-        }
-      }
-      const data = saved.data;
-      if (!saved.transactionHash) throw Error("Token approval is pending or its outcome is uncertain. Check your wallet activity before continuing.");
-      while (Date.now() / 1e3 < quote.deadline) {
-        await assertCurrent();
-        let receipt = await input.provider.request({ method: "eth_getTransactionReceipt", params: [saved.transactionHash] });
-        if (receipt) {
-          let [tx, block, head] = await Promise.all([input.provider.request({ method: "eth_getTransactionByHash", params: [saved.transactionHash] }), quantity(receipt.blockNumber) ? input.provider.request({ method: "eth_getBlockByNumber", params: [receipt.blockNumber, false] }) : null, input.provider.request({ method: "eth_blockNumber" })]);
-          if (!tx || !quantity(tx.value) || !quantity(tx.chainId) || !quantity(receipt.blockNumber) || !quantity(receipt.status) || !quantity(head)) {
-            const canonical = await canonicalApproval(saved.transactionHash);
-            if (!canonical) {
-              await new Promise((resolve) => setTimeout(resolve, 1500));
-              continue;
-            }
-            ({ receipt, tx, block, head } = canonical);
-          }
-          if (!quantity(tx?.value) || !quantity(tx?.chainId) || !quantity(receipt.blockNumber) || !quantity(receipt.status) || !quantity(head)) throw Error("Token approval confirmation is missing required transaction metadata. No approval was resent.");
-          if (!tx || getAddress3(tx.from) !== getAddress3(current.wallet) || getAddress3(tx.to) !== getAddress3(quote.asset) || (tx.input ?? tx.data).toLowerCase() !== data.toLowerCase() || BigInt(tx.value) !== 0n || BigInt(tx.chainId) !== BigInt(chainId) || !block || String(block.hash).toLowerCase() !== String(receipt.blockHash).toLowerCase()) throw Error("Token approval transaction differs from the reviewed deposit.");
-          if (BigInt(head) - BigInt(receipt.blockNumber) + 1n >= BigInt(SDK_TRANSACTION_CONFIRMATIONS)) {
-            await assertCurrent();
-            await journal.clear(saved);
-            if (BigInt(receipt.status) !== 1n) throw Error("Token approval failed.");
-            if (await allowance() < BigInt(quote.amountAtomic)) throw Error("Previous token approval confirmed but does not cover this amount. Review and approve the new amount.");
-            return { transactionHash: saved.transactionHash };
-          }
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-      throw Error("Deposit review expired while confirming token approval. Review the deposit again.");
+      const genesisHash = release.pins.genesisHash.toLowerCase();
+      journal = await createFamilyTokenApprovalJournal({ chainId, genesisHash, wallet: current.wallet, token: quote.asset, spender: quote.pool });
+      return await reconcileTokenApproval({
+        journal,
+        rpc: approvalRpc(input.rpcUrl),
+        walletRpc: (method, params) => input.provider.request({ method, params }),
+        wallet: current.wallet,
+        token: quote.asset,
+        spender: quote.pool,
+        chainId,
+        genesisHash,
+        amountAtomic: quote.amountAtomic,
+        approvalTransactionHash,
+        deadline: quote.deadline,
+        assertCurrent,
+        assertCurrentSync
+      });
     } finally {
       journal?.close();
       if (started === revision) approvingPaymentAsset = false;
@@ -745,7 +709,7 @@ async function createStealthOSAppWallet(input) {
     },
     async prepareReviewedDeposit(payload) {
       await approveDepositAsset(payload);
-      const review = await command("prepareReviewedDeposit", payload);
+      const review = await command("prepareReviewedDeposit", { quoteId: payload.quoteId });
       if (paymentRecipient && review.recipient !== recipientAddress) throw unavailable();
       depositReviews.set(review.preparedId, review);
       return review;

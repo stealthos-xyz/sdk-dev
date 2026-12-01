@@ -3,7 +3,7 @@ import { quoteFamilyNetRoute } from "../fresh/family-route-review.mjs";
 import { createFamilyBalanceCache } from "../fresh/family-balance-cache.mjs";
 import { createFamilyPublicArtifactCache, walletWarmupPins, depositWarmupPins, enhancedWarmupPins } from "../fresh/family-public-artifact-cache.mjs";
 import { DEPOSIT_INSUFFICIENT_FUNDS, DEPOSIT_SUBMISSION_REJECTED, depositFailure, publicDepositFailure, readDepositFailure } from "../fresh/family-deposit-errors.mjs";
-import { hexlify, keccak256, toUtf8Bytes, randomBytes } from "ethers";
+import { hexlify, keccak256, toUtf8Bytes } from "ethers";
 import { getCompiledFamilyEvmRelease } from "../fresh/family-network.mjs";
 import { getCompiledVantaFamilyProofResources } from "../fresh/family-proof-resources.mjs";
 import { createFamilyRpcProviders } from "../fresh/family-rpc.mjs";
@@ -25,6 +25,13 @@ var TABLE = "ciphertexts";
 var SCHEMA = "vanta-family-browser-store-v1";
 var ITERATIONS = 6e5;
 var MAX_BYTES = 16 * 1024 * 1024;
+var PAYMENT_SCOPE = /^vanta-host-v1\/payment-[0-9a-f]{64}\/0x[0-9a-f]{40}\/eip155:[1-9][0-9]*\/0x[0-9a-f]{64}$/u;
+var PAYMENT_NAMESPACE = /^(?:public-payment-device-v1|family-kzg-deposits-v1%2F0x[0-9a-fA-F]{40})$/u;
+function paymentRecordScope(name) {
+  const parts = name.split("/");
+  const scope2 = parts.slice(0, 5).join("/");
+  return PAYMENT_SCOPE.test(scope2) ? { scope: scope2, name: parts.slice(5).join("/") } : null;
+}
 function fail() {
   throw Error("The encrypted private wallet store is locked or invalid.");
 }
@@ -34,19 +41,51 @@ var request = (input) => new Promise((accept, reject) => {
 });
 async function createFamilyWalletStoreBackend({
   scope: scope2,
+  paymentJournalOnly = false,
   indexedDB: factory = globalThis.indexedDB,
   cryptoProvider = globalThis.crypto
 }) {
-  if (!/^(?:vanta-wallet-v1\/[^/]+\/0x[0-9a-f]{40}|vanta-host-v1\/[^/]+\/0x[0-9a-f]{40}\/eip155:[1-9][0-9]*\/0x[0-9a-f]{64})$/u.test(scope2) || scope2.length > 1024 || !factory || !cryptoProvider?.subtle) fail();
-  const opening = factory.open(DATABASE, 1);
-  opening.onupgradeneeded = () => opening.result.createObjectStore(TABLE);
+  if (!/^(?:vanta-wallet-v1\/[^/]+\/0x[0-9a-f]{40}|vanta-host-v1\/[^/]+\/0x[0-9a-f]{40}\/eip155:[1-9][0-9]*\/0x[0-9a-f]{64})$/u.test(scope2) || scope2.length > 1024 || !factory || !cryptoProvider?.subtle || paymentJournalOnly !== PAYMENT_SCOPE.test(scope2)) fail();
+  const opening = factory.open(DATABASE, 2);
+  opening.onupgradeneeded = (event) => {
+    if (event.oldVersion === 0) {
+      opening.result.createObjectStore(TABLE);
+      return;
+    }
+    const table = opening.transaction.objectStore(TABLE);
+    const paymentKeys = /* @__PURE__ */ new Map(), markers = /* @__PURE__ */ new Set(), invalid = /* @__PURE__ */ new Set();
+    const cursor = table.openKeyCursor();
+    cursor.onsuccess = () => {
+      const entry = cursor.result;
+      if (!entry) {
+        for (const [scope3, key2] of paymentKeys)
+          if (!markers.has(scope3) || invalid.has(scope3)) table.delete(key2);
+        return;
+      }
+      const name = entry.primaryKey;
+      if (typeof name === "string") {
+        if (name.startsWith("@device-key/")) {
+          const owner = name.slice("@device-key/".length);
+          if (PAYMENT_SCOPE.test(owner)) paymentKeys.set(owner, name);
+          else table.delete(name);
+        } else {
+          const payment = paymentRecordScope(name);
+          if (payment) {
+            if (payment.name === "public-payment-device-v1") markers.add(payment.scope);
+            else if (!PAYMENT_NAMESPACE.test(payment.name)) invalid.add(payment.scope);
+          }
+        }
+      }
+      entry.continue();
+    };
+  };
   const database = await new Promise((accept, reject) => {
     opening.onsuccess = () => accept(opening.result);
     opening.onerror = () => reject(opening.error ?? Error("Private storage could not open."));
     opening.onblocked = () => reject(Error("Close the other wallet tab before upgrading private storage."));
   });
   let key = null, keyRecord = null, newKey = false, closed = false, epoch2 = 0;
-  const pending = /* @__PURE__ */ new Set(), keyName = "@key/" + scope2, deviceName = "@device-key/" + scope2, policyName = "@password-policy/" + scope2;
+  const pending = /* @__PURE__ */ new Set(), keyName = "@key/" + scope2, deviceName = "@device-key/" + scope2, paymentMarker = scope2 + "/public-payment-device-v1";
   const live2 = (revision = epoch2) => {
     if (closed || revision !== epoch2) fail();
   };
@@ -56,7 +95,7 @@ async function createFamilyWalletStoreBackend({
     return key;
   };
   const namespace = (value) => {
-    if (typeof value !== "string" || !value.startsWith(scope2 + "/") || value.length > scope2.length + 8192) fail();
+    if (typeof value !== "string" || !value.startsWith(scope2 + "/") || value.length > scope2.length + 8192 || paymentJournalOnly && !PAYMENT_NAMESPACE.test(value.slice(scope2.length + 1))) fail();
     return value;
   };
   const aad = (name, revision) => new TextEncoder().encode(JSON.stringify([SCHEMA, scope2, name, revision]));
@@ -169,42 +208,49 @@ async function createFamilyWalletStoreBackend({
     }
   };
   database.onversionchange = close;
-  const requiresPassword = (policy) => {
-    if (policy === void 0) return false;
-    const p = policy;
-    if (!p || p.schema !== "stealthos-wallet-password-policy-v1" || typeof p.required !== "boolean") fail();
-    return p.required;
+  const validPaymentKey = (value, record) => {
+    const device = value;
+    if (!device || device.schema !== "stealthos-wallet-device-key-v1" || !device.key || device.key.type !== "secret" || device.key.extractable !== false || device.key.algorithm.name !== "AES-GCM" || device.key.algorithm.length !== 256 || device.key.usages.slice().sort().join() !== "decrypt,encrypt" || !sameKeyRecord(record, device.record)) fail();
+    return device;
   };
-  const deviceKey = (value, record) => {
-    const d = value;
-    if (!d || d.schema !== "stealthos-wallet-device-key-v1" || !d.key || d.key.type !== "secret" || d.key.extractable !== false || d.key.algorithm.name !== "AES-GCM" || d.key.algorithm.length !== 256 || d.key.usages.slice().sort().join() !== "decrypt,encrypt") return null;
-    try {
-      return sameKeyRecord(record, d.record) ? d : null;
-    } catch {
-      return null;
+  const openPaymentJournal = async () => {
+    if (!paymentJournalOnly) fail();
+    live2();
+    lock();
+    const started2 = epoch2;
+    const [record, device, marker] = await Promise.all([get(keyName), get(deviceName), get(paymentMarker)]);
+    live2(started2);
+    if (record !== void 0 || device !== void 0 || marker !== void 0) {
+      if (record === void 0 || device === void 0 || marker === void 0) fail();
+      const metadata2 = record, saved = validPaymentKey(device, metadata2);
+      const owner = await open(saved.key, keyName, metadata2);
+      const contents = await open(saved.key, paymentMarker, marker);
+      live2(started2);
+      if (JSON.stringify(owner) !== JSON.stringify({ scope: scope2 }) || !Array.isArray(contents) || contents.length !== 0) fail();
+      key = saved.key;
+      keyRecord = metadata2;
+      return;
     }
-  };
-  const savedUnlock = async () => {
-    const { table, done } = transaction("readonly");
-    const [policy, record, device] = await Promise.all([request(table.get(policyName)), request(table.get(keyName)), request(table.get(deviceName))]);
-    await done;
-    return { required: requiresPassword(policy), record, device: record ? deviceKey(device, record) : null };
-  };
-  const persistDevice = async (required) => {
-    const current = locked(), started2 = epoch2, metadata = keyRecord;
-    if (!metadata || newKey) fail();
+    const created = await cryptoProvider.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const metadata = {
+      ...await seal(created, keyName, "0", { scope: scope2 }),
+      salt: cryptoProvider.getRandomValues(new Uint8Array(32)),
+      iterations: ITERATIONS
+    };
+    const empty = await seal(created, paymentMarker, "1", []);
+    live2(started2);
     const { table, tx, done } = transaction("readwrite");
     try {
-      const [policy, record] = await Promise.all([request(table.get(policyName)), request(table.get(keyName))]);
+      const existing = await Promise.all([request(table.get(keyName)), request(table.get(deviceName)), request(table.get(paymentMarker))]);
       live2(started2);
-      if (!sameKeyRecord(record, metadata)) fail();
-      const requirePassword = required ?? requiresPassword(policy);
-      if (required !== void 0) await request(table.put({ schema: "stealthos-wallet-password-policy-v1", required }, policyName));
-      if (requirePassword) await request(table.delete(deviceName));
-      else await request(table.put({ schema: "stealthos-wallet-device-key-v1", key: current, record: metadata }, deviceName));
+      if (existing.some((value) => value !== void 0)) fail();
+      await request(table.put(metadata, keyName));
+      await request(table.put({ schema: "stealthos-wallet-device-key-v1", key: created, record: metadata }, deviceName));
+      await request(table.put(empty, paymentMarker));
       await done;
       live2(started2);
-      return !requirePassword;
+      key = created;
+      keyRecord = metadata;
     } catch (error) {
       try {
         tx.abort();
@@ -217,33 +263,26 @@ async function createFamilyWalletStoreBackend({
   };
   const backend2 = {
     capabilities: { localOnly: true, encryptedAtRest: true, durableAtomicCompareAndSwap: true },
+    openPaymentJournal,
     async passwordSettings() {
       live2();
-      const saved = await savedUnlock();
-      return { requirePassword: saved.required, canUnlockWithoutPassword: !saved.required && Boolean(saved.device) };
+      return { requirePassword: true, canUnlockWithoutPassword: false };
     },
     async unlockOnDevice() {
       live2();
       lock();
-      const started2 = epoch2, saved = await savedUnlock();
-      live2(started2);
-      if (saved.required || !saved.device) return false;
-      const marker = await open(saved.device.key, keyName, saved.record);
-      live2(started2);
-      if (JSON.stringify(marker) !== JSON.stringify({ scope: scope2 })) fail();
-      const current = await savedUnlock();
-      live2(started2);
-      if (current.required || !current.device || !sameKeyRecord(current.record, saved.device.record)) return false;
-      key = saved.device.key;
-      keyRecord = saved.device.record;
-      return true;
+      return false;
     },
-    rememberIfAllowed: () => persistDevice(void 0),
+    async rememberIfAllowed() {
+      live2();
+      return false;
+    },
     async setRequirePassword(required) {
-      if (typeof required !== "boolean") fail();
-      await persistDevice(required);
+      live2();
+      if (required !== true) throw Error("Password protection is required for private wallets.");
     },
     async unlock(password) {
+      if (paymentJournalOnly) fail();
       live2();
       lock();
       const started2 = epoch2;
@@ -316,6 +355,7 @@ async function createFamilyWalletStoreBackend({
       }
     },
     async exportRecoveryBackup(record) {
+      if (paymentJournalOnly) fail();
       const current = locked(), started2 = epoch2, metadata = keyRecord;
       if (!metadata) fail();
       const sealed = await seal(current, "@recovery-backup/v1", "0", record);
@@ -587,7 +627,7 @@ async function initialize(value, secretPort) {
     throw Object.assign(Error("Compiled family release is not ready."), { code: "NOT_READY" });
   }
   if (release.pins.networkId !== compiledRelease.pins.networkId) fail2();
-  ({ provider, verificationProvider: independent } = createFamilyRpcProviders(endpoints.primary, endpoints.verification, chainId));
+  ({ provider, verificationProvider: independent } = createFamilyRpcProviders(endpoints.primary, endpoints.verification, chainId, release.pins.genesisHash));
   live();
   const identity = {
     accountId: value.paymentRecipient ? "payment-" + keccak256(toUtf8Bytes(session.subjectId)).slice(2) : session.subjectId,
@@ -595,7 +635,7 @@ async function initialize(value, secretPort) {
     networkId: release.pins.networkId,
     generationId: release.pins.generationId
   };
-  backend = await createFamilyWalletStoreBackend({ scope: vantaHostStorageScope(identity) });
+  backend = await createFamilyWalletStoreBackend({ scope: vantaHostStorageScope(identity), paymentJournalOnly: Boolean(value.paymentRecipient) });
   store = createVantaHostAtomicStore({ host: backend, scope: identity });
   if (value.paymentRecipient) return { hasBackup: false, requirePassword: false, canUnlockWithoutPassword: false, release: {
     chainId,
@@ -840,11 +880,7 @@ async function invoke(command, payload, history) {
   if (config.paymentRecipient && !["openPublicPayment", ...depositCommands].includes(command)) fail2();
   if (command === "openPublicPayment") {
     if (!config.paymentRecipient || Object.keys(payload).length || deposit) fail2();
-    if (!await backend.unlockOnDevice()) {
-      await backend.unlock(hexlify(randomBytes(32)));
-      await store.transact("public-payment-device-v1", (rows) => ({ next: rows, result: null }));
-      await backend.rememberIfAllowed();
-    }
+    await backend.openPaymentJournal();
     deposit = await createVantaFamilyDepositHost({
       paymentRecipient: config.paymentRecipient,
       store,
@@ -1090,13 +1126,18 @@ async function invoke(command, payload, history) {
   }
   if (command === "recoverNotes") {
     if (Object.keys(payload).length) fail2();
-    const cache = balanceCache, abort = new AbortController(); activeDisplayRecovery = abort;
+    const cache = balanceCache, abort = new AbortController();
+    activeDisplayRecovery = abort;
     try {
       const summary = await enhanced.recoverNotes({ displayCache: cache, signal: abort.signal });
-      abort.signal.throwIfAborted(); live();
-      await cache?.saveSnapshot(summary).catch(() => {});
+      abort.signal.throwIfAborted();
+      live();
+      await cache?.saveSnapshot(summary).catch(() => {
+      });
       return summary;
-    } finally { if (activeDisplayRecovery === abort) activeDisplayRecovery = void 0; }
+    } finally {
+      if (activeDisplayRecovery === abort) activeDisplayRecovery = void 0;
+    }
   }
   if (command === "exportRecoveryBackup") {
     if (Object.keys(payload).length) fail2();
@@ -1217,7 +1258,8 @@ async function invoke(command, payload, history) {
 var lastId = 0;
 scope.addEventListener("message", async ({ data, ports }) => {
   if (data?.kind === "pauseDisplayRecovery" && Object.keys(data).join() === "kind") {
-    activeDisplayRecovery?.abort(Object.assign(Error("Balance recovery paused for a transaction."), { code: "RECOVERY_SUPERSEDED" })); return;
+    activeDisplayRecovery?.abort(Object.assign(Error("Balance recovery paused for a transaction."), { code: "RECOVERY_SUPERSEDED" }));
+    return;
   }
   if (!data || !Number.isSafeInteger(data.id) || data.id <= lastId || busy) return;
   lastId = data.id;

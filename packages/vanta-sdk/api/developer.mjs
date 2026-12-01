@@ -24,13 +24,14 @@ const messages=Object.freeze({
  LOCAL_PROOF_WORKER_FAILED:'A local proof worker stopped.',
  LOCAL_PROOF_ARTIFACT_UNAVAILABLE:'A pinned proof resource is unavailable.',
  LOCAL_PROOF_INPUT_REJECTED:'The local proof inputs were rejected.',
+ TOKEN_APPROVAL_RECOVERY_REQUIRED:'Enter the original token approval transaction hash from your wallet activity.',
  DEPOSIT_FAILED:'The deposit operation failed. Check its history.',
  TRANSACTION_FAILED:'The transaction operation failed. Check its history.',
  CALL_EXCEPTION:'A contract call failed. Reconcile before another attempt.',
  UNKNOWN:'The operation failed. Check the wallet context and original transaction history.',
 });
 export const VANTA_ERROR_CODES=Object.freeze(Object.keys(messages));
-const recovery=code=>['AUTHORIZATION_UNCERTAIN','AUTHORIZATION_ALREADY_ATTEMPTED','TRANSACTION_FAILED','DEPOSIT_FAILED','CALL_EXCEPTION','UNKNOWN','WALLET_SUBMISSION_REJECTED','USER_REJECTED'].includes(code)?'reconcile':
+const recovery=code=>['AUTHORIZATION_UNCERTAIN','AUTHORIZATION_ALREADY_ATTEMPTED','TOKEN_APPROVAL_RECOVERY_REQUIRED','TRANSACTION_FAILED','DEPOSIT_FAILED','CALL_EXCEPTION','UNKNOWN','WALLET_SUBMISSION_REJECTED','USER_REJECTED'].includes(code)?'reconcile':
  ['SESSION_EXPIRED','PASSWORD_REQUIRED','PERMISSION_DENIED'].includes(code)?'reconnect':
  ['INVALID_REVIEW','INTENT_EXPIRED','STATE_CHANGED','INSUFFICIENT_FUNDS','INTENT_NOT_FOUND','INVALID_ARGUMENT'].includes(code)?'review-again':'inspect';
 export class VantaSdkError extends Error {
@@ -43,7 +44,7 @@ export class VantaSdkError extends Error {
 export function normalizeVantaError(error,{submissionMayHaveStarted=false}={}){
  let code=error?.code;
  if(code===4001||code==='4001')code='USER_REJECTED';
- if(submissionMayHaveStarted&&code!=='AUTHORIZATION_ALREADY_ATTEMPTED')code='AUTHORIZATION_UNCERTAIN';
+ if(submissionMayHaveStarted&&!['AUTHORIZATION_ALREADY_ATTEMPTED','TOKEN_APPROVAL_RECOVERY_REQUIRED'].includes(code))code='AUTHORIZATION_UNCERTAIN';
  return new VantaSdkError(code);
 }
 const kinds=new Set(['deposit','payment','private-send','withdrawal','enhanced-withdrawal','public-batch','swap','bridge']);

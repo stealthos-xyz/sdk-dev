@@ -89,13 +89,17 @@ export async function reconcileFamilyDepositReceipt({provider,verificationProvid
  await validateAnchor(anchor);
  const finish=async result=>{await validateAnchor(anchor);return result;};
  const known=transactionHash||record.transactionHash;
- if(known){
+ // Earlier SDKs could compact failed rows without keeping the exact outputs.
+ // An unused expired nonce is still provable. A consumed nonce needs the missing evidence.
+ const hasEvidence=Boolean(record.transaction||record.receiptEvidence);
+ if(known&&hasEvidence){
   const result=await verifyPublicPaymentReceipt({provider,verificationProvider,record,transactionHash:known,confirmedAnchor:anchor,discover:false});
   if(result.phase!=='pending')return finish(result);
  }
  const used=await readUsedNonce(anchor);
  if(typeof used!=='boolean')fail();
  if(!used)return finish({phase:anchor.timestamp>record.deadline?'expired-unused':'pending',anchor});
+ if(!hasEvidence)return finish({phase:'pending',anchor});
  const result=await verifyPublicPaymentReceipt({provider,verificationProvider,record:{...record,transactionHash:null},confirmedAnchor:anchor});
  if(result.phase!=='finalized')fail();
  return finish(result);
