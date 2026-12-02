@@ -1,4 +1,5 @@
 import {getConfirmedBlock} from './transaction-confirmations.mjs';
+import {readFamilyLogWindow} from './family-rpc.mjs';
 /** Browser-worker recovery against the selected compiled KZG generation.
  * No relayer, partner host, fee signature or mutable update service is used. */
 import {createSettlementHistory} from './family-settlement-history.mjs';
@@ -137,25 +138,37 @@ export async function createVantaFamilyExitHost({walletController,store,provider
   const block=await anchor();
   // The wallet may replace a pending gas transaction. A saved old hash must
   // not hide the canonical exit under its replacement hash.
-  if(row.q&&(await both(d.pool,'usedNonce',[row.q.nonce],block.number))[0]===true){
+  const nonceUsed = (await both(d.pool,'usedNonce',[row.q.nonce],block.number))[0];
+  const knownReceipts = row.transactionHash && await Promise.all([
+   provider.getTransactionReceipt(row.transactionHash),
+   verificationProvider.getTransactionReceipt(row.transactionHash),
+  ]);
+  const knownSuccess = knownReceipts && knownReceipts.every(receipt =>
+   receipt?.status === 1 && same(receipt.hash, row.transactionHash) &&
+   receipt.blockNumber <= block.number && same(receipt.blockHash, knownReceipts[0]?.blockHash));
+  if(nonceUsed && !knownSuccess){
    const topic=ABI.getEvent('PreAuditFullExit').topicHash;
    let start=row.anchorBlock;
    if(row.scanAnchor){const views=await Promise.all([provider.getBlock(row.scanAnchor.number),verificationProvider.getBlock(row.scanAnchor.number)]);
     if(views.every(v=>same(v?.hash,row.scanAnchor.hash)))start=row.scanBlock??start;}
-   let pages=0;
-   for(let from=start;from<=block.number&&pages++<128;from+=1024){
-    const filter={address:d.pool,fromBlock:from,toBlock:Math.min(from+1023,block.number),topics:[topic]},
-     [a,b]=await Promise.all([provider.getLogs(filter),verificationProvider.getLogs(filter)]);
+   let pages=0, chunkBlocks=1024;
+   for(let from=start;from<=block.number&&pages++<128;){
+    const window=await readFamilyLogWindow({fromBlock:from,anchorBlock:block.number,chunkBlocks,read:(fromBlock,toBlock)=>{
+     const filter={address:d.pool,fromBlock,toBlock,topics:[topic]};
+     return Promise.all([provider.getLogs(filter),verificationProvider.getLogs(filter)]);
+    }});
+    const [a,b]=window.value;
     const normalize=logs=>JSON.stringify(logs.map(l=>[l.address,l.blockNumber,l.blockHash,l.transactionHash,l.topics,l.data,l.removed===true]));
     live();if(a.length>16384||b.length>16384||normalize(a)!==normalize(b))fail('Canonical exit events disagree.');
     const matches=a.filter(l=>{try{return !l.removed&&same(l.address,d.pool)&&same(ABI.parseLog(l)?.args.quoteNonce,row.q.nonce);}catch{return false;}});
     if(matches.length>1)fail('Duplicate canonical exit nonce.');
     if(matches.length){await recordHash(id,matches[0].transactionHash);row=await read(id);break;}
-    await stable(block);await set(id,v=>({...v,scanBlock:filter.toBlock+1,scanAnchor:{number:block.number,hash:block.hash}}));
+    from=window.toBlock+1;chunkBlocks=window.chunkBlocks;
+    await stable(block);await set(id,v=>({...v,scanBlock:from,scanAnchor:{number:block.number,hash:block.hash}}));
    }
   }
   if(row.transactionHash&&await recordHash(id,row.transactionHash)){
-   const [a,b]=await Promise.all([provider.getTransactionReceipt(row.transactionHash),verificationProvider.getTransactionReceipt(row.transactionHash)]);
+   const [a,b]=knownSuccess ? knownReceipts : await Promise.all([provider.getTransactionReceipt(row.transactionHash),verificationProvider.getTransactionReceipt(row.transactionHash)]);
    if(a&&b&&same(a.hash,row.transactionHash)&&same(b.hash,row.transactionHash)&&same(a.blockHash,b.blockHash)&&a.blockNumber===b.blockNumber&&a.status===b.status){
     const canonical=await Promise.all([provider.getBlock(a.blockNumber),verificationProvider.getBlock(a.blockNumber)]);
     if(canonical.some(v=>!same(v?.hash,a.blockHash)))fail('Exit receipt is not canonical.');
@@ -170,7 +183,7 @@ export async function createVantaFamilyExitHost({walletController,store,provider
       }
       for(const n of row.nullifiers)if((await both(d.pool,'nullifierSpent',[n],block.number))[0]!==true)fail('Exit nullifiers are not finalized.');
       await stable(block);await set(id,v=>({...v,phase:'finalized',receiptAnchor:{number:a.blockNumber,hash:a.blockHash}}));await fences.finish(id);
-     }else if(a.status===0){await stable(block);await set(id,v=>({...v,phase:'failed',settled:true,receiptAnchor:{number:a.blockNumber,hash:a.blockHash}}));await fences.finish(id);}
+     }else if(a.status===0 && !nonceUsed){await stable(block);await set(id,v=>({...v,phase:'failed',settled:true,receiptAnchor:{number:a.blockNumber,hash:a.blockHash}}));await fences.finish(id);}
     }else await set(id,v=>({...v,phase:'included'}));
    }else if(row.phase==='included')await set(id,v=>terminal(v)?v:{...v,phase:'submitting'});
   }
