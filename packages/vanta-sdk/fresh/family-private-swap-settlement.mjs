@@ -83,6 +83,21 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   const text=await response.text();if(text.length>32768)fail('Relayer response exceeds its limit.');const data=JSON.parse(text);if(!response.ok)fail(typeof data.error==='string'?data.error:'Output submission is unavailable.');return data;};
  async function confirm(record,credit,block){
   let hash=record.transactionHash;
+  if(credit.claimed){
+   const topics=abi.encodeFilterTopics('PrivateSwapOutputWithdrawn',[record.creditId]);
+   const logs=await readFamilyLogRange(provider,{address:scope.gateway,topics,fromBlock:record.sourceBlock??output.deploymentBlock,toBlock:block.number});
+   if(logs.length){
+    if(logs.length!==1)fail('Ambiguous public withdrawal history.');
+    const log=logs[0],event=abi.parseLog(log)?.args,receipt=await provider.getTransactionReceipt(log.transactionHash);
+    if(log.removed||log.address.toLowerCase()!==scope.gateway||log.topics[0]!==topics[0]||event?.creditId!==record.creditId||
+     event.asset.toLowerCase()!==output.asset||event.amount!==BigInt(credit.amount)||receipt?.status!==1||
+     receipt.blockHash!==log.blockHash||receipt.blockNumber>block.number||(await provider.getBlock(receipt.blockNumber))?.hash!==log.blockHash||
+     !receipt.logs.some(l=>l.index===log.index&&l.address.toLowerCase()===scope.gateway&&l.data===log.data&&JSON.stringify(l.topics)===JSON.stringify(log.topics))||
+     (await provider.getBlock(block.number))?.hash!==block.hash)fail('Public withdrawal receipt differs.');
+    live();return save({...record,phase:'finalized',publicWithdrawalRecipient:event.recipient.toLowerCase(),calldata:undefined,
+     transactionHash:log.transactionHash,outputAmountAtomic:credit.amount,confirmedBlock:receipt.blockNumber,confirmedBlockHash:log.blockHash});
+   }
+  }
   if(!hash&&credit.claimed){const topic=abi.getEvent('PrivateSwapOutputDeposited').topicHash,
    logs=await readFamilyLogRange(provider,{address:scope.gateway,topics:[topic,null,null,record.creditId],fromBlock:record.sourceBlock??output.deploymentBlock,toBlock:block.number});
    if(logs.length!==1)fail('The canonical output claim is missing or ambiguous.');hash=logs[0].transactionHash;}
@@ -109,7 +124,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    const blocks=await pair(p=>p.getBlock(record.confirmedBlock));
    if(blocks.every(value=>value?.hash===record.confirmedBlockHash))return record;
   }
-  const reopened={...record,phase:'output-pending',transactionHash:undefined,outputAmountAtomic:undefined,confirmedBlock:undefined,confirmedBlockHash:undefined};
+  const reopened={...record,phase:'output-pending',publicWithdrawalRecipient:undefined,transactionHash:undefined,outputAmountAtomic:undefined,confirmedBlock:undefined,confirmedBlockHash:undefined};
   if(credit.claimed){
    const current=record.transactionHash&&await pair(p=>p.getTransactionReceipt(record.transactionHash));
    const receipt=current?.[0];
@@ -177,7 +192,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
   if(authority.sourcePhase!=='finalized')return{...base,...extra};
   const result=await settle(familyRouteHash(scope.gateway,authority.route),base,base.preparedId,authority.sourceBlock);
   return{...base,...extra,phase:result.phase==='finalized'?'finalized':'private-output-pending',outputTransactionHash:result.transactionHash??null,
-   outputAmountAtomic:result.outputAmountAtomic??authority.outputAmountAtomic};
+   publicWithdrawalRecipient:result.publicWithdrawalRecipient,outputAmountAtomic:result.outputAmountAtomic??authority.outputAmountAtomic};
  };
  // Recover pending outputs from the phrase on a new device. Events expose a
  // one-time salt and claim address, never a wallet root. Scan incrementally;
@@ -192,7 +207,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
    minimumOutputAtomic:call.args[3].minimumOutput.toString(),maximumDeliveryFeeAtomic:'0',publicReceiver:event.escrow.toLowerCase()};
  }
  const orphanView=(record,result)=>({...record.base,privateOutput:true,phase:result.phase==='finalized'?'finalized':'private-output-pending',outputAsset:output.assetSymbol,
-  outputDecimals:output.assetDecimals,outputAmountAtomic:result.outputAmountAtomic??record.base.outputAmountAtomic,outputTransactionHash:result.transactionHash??null});
+  publicWithdrawalRecipient:result.publicWithdrawalRecipient,outputDecimals:output.assetDecimals,outputAmountAtomic:result.outputAmountAtomic??record.base.outputAmountAtomic,outputTransactionHash:result.transactionHash??null});
  async function discover(){
   const block=await anchor(),key=namespace+'/cursor/'+output.pool;
   const saved=await store.read(key),cursor=saved[0];let from=cursor?.nextBlock??output.deploymentBlock;
@@ -244,7 +259,7 @@ export async function createPrivateSwapHost({source,walletController,store,provi
     const record=known.find(r=>r.creditId===familyRouteHash(scope.gateway,authority.route));
     result.push({...row,privateOutput:true,outputAsset:output.assetSymbol,outputDecimals:output.assetDecimals,
      phase:authority.sourcePhase==='finalized'?(record?.phase==='finalized'?'finalized':'private-output-pending'):row.phase,
-     outputAmountAtomic:record?.outputAmountAtomic??authority.outputAmountAtomic,outputTransactionHash:record?.transactionHash??null});}
+     publicWithdrawalRecipient:record?.publicWithdrawalRecipient,outputAmountAtomic:record?.outputAmountAtomic??authority.outputAmountAtomic,outputTransactionHash:record?.transactionHash??null});}
    for(const record of known){if(!record.base||record.pool!==output.pool||list.some(r=>r.preparedId===record.sourceId||r.transactionHash&&r.transactionHash===record.base?.transactionHash))continue;
     result.push(orphanView(record,record));}
    return result;}

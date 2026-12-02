@@ -1,6 +1,7 @@
 import {Interface, getAddress, hexlify, randomBytes, toQuantity} from 'ethers';
 import {SDK_TRANSACTION_CONFIRMATIONS} from './transaction-confirmations.mjs';
 import {walletTransactionHashHint} from './family-deposit-errors.mjs';
+import {readFamilyLogWindow} from './family-rpc.mjs';
 
 const tokenAbi = new Interface([
   'function approve(address,uint256) returns(bool)',
@@ -24,7 +25,13 @@ export function approvalRpc(url) {
     const body = await response.text();
     if (!response.ok || body.length > 4*1024*1024) throw invalid();
     const value = JSON.parse(body);
-    if (value?.jsonrpc !== '2.0' || value.id !== 1 || value.error || !Object.hasOwn(value,'result')) throw invalid();
+    if (value?.jsonrpc !== '2.0' || value.id !== 1) throw invalid();
+    if (value.error) {
+      if (method==='eth_getLogs' && typeof value.error.message==='string')
+        throw Object.assign(Error(value.error.message.slice(0,256)),{code:value.error.code});
+      throw invalid();
+    }
+    if (!Object.hasOwn(value,'result')) throw invalid();
     return value.result;
   };
 }
@@ -124,9 +131,18 @@ export async function reconcileTokenApproval({journal,rpc,walletRpc,wallet,token
     if (!sameHash(tx.blockHash,receipt.blockHash) ||
         (saved.startBlock !== undefined && BigInt(receipt.blockNumber) <= BigInt(saved.startBlock)))
       throw recoveryRequired('That transaction does not match the saved token approval. Check your wallet activity.');
+    if (saved.tagged && receipt.status === '0x1') {
+      const event=tokenAbi.encodeEventLog('Approval',[wallet,spender,BigInt(saved.amountAtomic)]);
+      if (!receipt.logs?.some(log=>!log.removed && sameAddress(log.address,token) &&
+          sameHash(log.transactionHash,txHash) && sameHash(log.blockHash,receipt.blockHash) &&
+          log.data?.toLowerCase()===event.data && log.topics?.length===event.topics.length &&
+          event.topics.every((v,i)=>sameHash(v,log.topics[i])))) throw invalid();
+    }
     const sufficient = receipt.status === '0x1' && await confirmedAllowance();
     await assertCurrent();
-    // An identical mined transaction can be a separate approval. Keep the original guard.
+    // Older approvals have identical calldata across prompts. Only a unique
+    // attempt tag binds a caller-supplied hash to this durable record.
+    if (saved.tagged) await journal.clear(saved);
     if (receipt.status !== '0x1') throw Error('Token approval failed.');
     if (!sufficient) throw Error('Previous token approval confirmed but does not cover this amount. Review and approve the new amount.');
     return {transactionHash:txHash};
@@ -136,6 +152,25 @@ export async function reconcileTokenApproval({journal,rpc,walletRpc,wallet,token
     if (!saved || saved.mode || saved.transactionHash || saved.phase === 'reserved') throw invalid();
     return corroborate(approvalTransactionHash.toLowerCase());
   }
+  if (saved?.tagged && !saved.transactionHash && saved.phase === 'submitting') {
+    const height=await rpc('eth_blockNumber',[]);
+    if (!quantity(height)) throw invalid();
+    const confirmed=Number(BigInt(height))-SDK_TRANSACTION_CONFIRMATIONS+1;
+    const topics=tokenAbi.encodeFilterTopics('Approval',[wallet,spender]);
+    let from=Number(BigInt(saved.startBlock))+1,chunkBlocks=1000;
+    while (from<=confirmed) {
+      await assertCurrent();
+      if (Date.now()/1000>=deadline) throw recoveryRequired();
+      const window=await readFamilyLogWindow({fromBlock:from,anchorBlock:confirmed,chunkBlocks,
+        read:(a,b)=>rpc('eth_getLogs',[{address:token,topics,fromBlock:toQuantity(a),toBlock:toQuantity(b)}])});
+      for (const log of window.value) {
+        if (log.removed || !hash(log.transactionHash)) continue;
+        const tx=await rpc('eth_getTransactionByHash',[log.transactionHash]);
+        if (exact(tx,saved.data)) return corroborate(log.transactionHash);
+      }
+      from=window.toBlock+1;chunkBlocks=window.chunkBlocks;
+    }
+  }
   if (saved && !saved.mode && !saved.transactionHash && saved.phase !== 'reserved' && await confirmedAllowance()) {
     await assertCurrent(); return {transactionHash:null};
   }
@@ -144,7 +179,18 @@ export async function reconcileTokenApproval({journal,rpc,walletRpc,wallet,token
     const mode = await callsAvailable(walletRpc,chainId,wallet) ? 'calls' : undefined;
     const startBlock = await rpc('eth_blockNumber',[]);
     if (!quantity(startBlock)) throw invalid();
-    saved = (await journal.reserve(amountAtomic,mode,toQuantity(startBlock))).record;
+    let attemptId;
+    if (!mode) {
+      const id = hexlify(randomBytes(32));
+      const data = tokenAbi.encodeFunctionData('approve',[spender,BigInt(amountAtomic)])+id.slice(2);
+      // Solidity ERC-20s accept trailing calldata. Strict tokens and RPCs
+      // without simulation retain the existing standard approval transport.
+      try {
+        const answer = await rpc('eth_call',[{from:wallet,to:token,value:'0x0',data},'latest']);
+        if (answer === tokenAbi.encodeFunctionResult('approve',[true])) attemptId = id;
+      } catch {}
+    }
+    saved = (await journal.reserve(amountAtomic,mode,toQuantity(startBlock),attemptId)).record;
   }
   if (saved.phase === 'reserved') {
     // Multiple tabs may see an unstarted record. The durable transition grants

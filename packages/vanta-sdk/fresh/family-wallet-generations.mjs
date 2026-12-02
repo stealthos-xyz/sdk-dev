@@ -4,7 +4,9 @@ import {getCompiledFamilyPoolGenerations,selectCompiledFamilyGeneration,getCompi
 import {createVantaFamilyExitHost} from './family-exit-host.mjs';
 import {createVantaFamilyDepositHost} from './family-deposit-host.mjs';
 import {getCompiledVantaFamilyProofResources} from './family-proof-resources.mjs';
-import {isFamilyAssetSelection} from './family-funding-resources.mjs';
+import {isFamilyAssetSelection,selectVantaFamilyFundingResources} from './family-funding-resources.mjs';
+import {privateSwapOutputScope} from './family-private-swap-output-wire.mjs';
+import {createSwapRecovery} from './family-swap-recovery.mjs';
 export function createVantaFamilyGenerationWallet({walletController,getStore,getProviders,artifactBaseUrl,fetcher,
  approveExit,submitTransaction,onProgress,signal}={}){
  if(typeof walletController?.requireWallet!=='function'||typeof getStore!=='function'||typeof getProviders!=='function')
@@ -23,6 +25,14 @@ export function createVantaFamilyGenerationWallet({walletController,getStore,get
    return Object.freeze({...context,pools:Object.freeze(inventory.funding.pools.map(p=>Object.freeze({pool:p.pool,asset:p.asset,
     symbol:p.assetSymbol,decimals:p.assetDecimals,mode:context.mode}))) });
   });},
+  async openSwapRecovery({networkId,generationId,asset='native'}={}){
+   const context=select({networkId,generationId}),release=getCompiledFamilyEvmRelease(context);
+   const inventory=getCompiledVantaFamilyProofResources(release,context);
+   const {deployment:pool}=selectVantaFamilyFundingResources(release,inventory,asset);
+   const {provider}=await getProviders(networkId);
+   live();
+   return createSwapRecovery({walletController,provider,scope:privateSwapOutputScope(release),pool});
+  },
   async openWithdrawal({networkId,generationId,asset='native'}={}){
    const context=select({networkId,generationId});if(!isFamilyAssetSelection(asset))throw Error('Unknown pool asset.');
    const key=networkId+'/'+context.generationId+'/'+asset;

@@ -8,7 +8,7 @@ const word=n=>'0x'+n.toString(16).padStart(64,'0');
 const addr=n=>'0x'+n.toString(16).padStart(40,'0');
 const chainId=6281971,wallet=addr(2),token=addr(3),spender=addr(4),genesisHash=word(1);
 const abi=new Interface(['function approve(address,uint256)','function allowance(address,address) returns(uint256)','event Approval(address indexed owner,address indexed spender,uint256 value)']);
-function fixture({calls=true}={}){
+function fixture({calls=true,tagged=false}={}){
  let rows=[],queue=Promise.resolve();
  const store={read:async()=>structuredClone(rows),transact:(_,update)=>{
   const result=queue.then(()=>{const {next,result}=update(structuredClone(rows));rows=structuredClone(next);return result;});
@@ -22,7 +22,9 @@ function fixture({calls=true}={}){
   switch(method){
    case 'eth_chainId':return toQuantity(chainId);
    case 'eth_blockNumber':return toQuantity(f.head);
-   case 'eth_call':return abi.encodeFunctionResult('allowance',[f.allowance]);
+   case 'eth_call':return arg.data.startsWith(abi.getFunction('approve').selector)?
+    '0x'+(tagged?'1':'0').padStart(64,'0'):abi.encodeFunctionResult('allowance',[f.allowance]);
+   case 'eth_getLogs':return [...f.receipts.values()].flatMap(r=>r.logs);
    case 'eth_getTransactionReceipt':return f.receipts.get(arg)??null;
    case 'eth_getTransactionByHash':return f.transactions.get(arg)??null;
    case 'eth_getTransactionCount':return toQuantity([...f.transactions.values()].some(tx=>tx.blockNumber&&BigInt(tx.blockNumber)<=BigInt(params[1]))?2:1);
@@ -45,14 +47,17 @@ function fixture({calls=true}={}){
   assert.equal(arg.chainId,toQuantity(chainId));assert.equal(arg.from,wallet);
   if(calls){assert.equal(arg.calls.length,1);f.id=arg.id;}
   const call=calls?arg.calls[0]:arg;
-  assert.equal(call.to,token);assert.equal(call.value,'0x0');assert.equal(call.data,abi.encodeFunctionData('approve',[spender,10]));
+  assert.equal(call.to,token);assert.equal(call.value,'0x0');
+  const base=abi.encodeFunctionData('approve',[spender,10]);
+  assert.equal(tagged?call.data.slice(0,base.length):call.data,base);
+  if(tagged){assert.match(call.data.slice(base.length),/^[a-f0-9]{64}$/);f.approvalData=call.data;}
   await f.afterSubmit();
   return calls?{id:f.id}:word(7);
  };
  f.tx=(id=7,{mined=true,other=false,revert=false}={})=>{
   const hash=word(id),blockHash=word(109),blockNumber='0x9';
   const tx={hash,from:wallet,to:other?wallet:token,chainId:toQuantity(chainId),nonce:'0x1',value:'0x0',
-   input:other?'0x':abi.encodeFunctionData('approve',[spender,10]),...(mined?{blockHash,blockNumber}:{})};
+   input:other?'0x':f.approvalData??abi.encodeFunctionData('approve',[spender,10]),...(mined?{blockHash,blockNumber}:{})};
   f.transactions.set(hash,tx);
   if(mined){
    const event=abi.encodeEventLog('Approval',[wallet,spender,10]);
@@ -156,6 +161,18 @@ test('stale exact approval history cannot clear a newer hashless attempt',async(
  await assert.rejects(f.run(),/uncertain/);
  f.tx();f.allowance=10n;
  await assert.rejects(f.run('10',word(7)),{code:'TOKEN_APPROVAL_RECOVERY_REQUIRED'});assert.ok(await f.read());
+});
+test('a tagged direct approval survives a lost response and retires only its own mined attempt',async()=>{
+ const f=fixture({calls:false,tagged:true});f.head=8;
+ f.afterSubmit=()=>{throw Error('response lost');};
+ await assert.rejects(f.run(),{code:'TOKEN_APPROVAL_RECOVERY_REQUIRED'});
+ const savedData=f.approvalData;
+ f.head=10;f.tx(8);f.transactions.get(word(8)).input=abi.encodeFunctionData('approve',[spender,10]);
+ await assert.rejects(f.run('10',word(8)),{code:'TOKEN_APPROVAL_RECOVERY_REQUIRED'});
+ f.tx(9);f.allowance=10n;
+ assert.deepEqual(await f.run(),{transactionHash:word(9)});assert.equal(await f.read(),null);
+ f.allowance=0n;await assert.rejects(f.run(),{code:'TOKEN_APPROVAL_RECOVERY_REQUIRED'});
+ assert.equal(f.sends,2);assert.notEqual(f.approvalData,savedData);
 });
 test('a legacy hashless journal can use confirmed allowance without rearming an unknown attempt',async()=>{
  const f=fixture({calls:false}),j=await f.open();

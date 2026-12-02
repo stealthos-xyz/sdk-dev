@@ -161,6 +161,7 @@
     "fresh/family-partner-signup.mjs",
     "fresh/family-private-swap-output-wire.mjs",
     "fresh/family-private-swap-settlement.mjs",
+    "fresh/family-swap-recovery.mjs",
     "fresh/family-proof-driver.d.mts",
     "fresh/family-proof-driver.mjs",
     "fresh/family-proof-module.mjs",
@@ -234,7 +235,7 @@
   },
   "type": "module",
   "types": "./api/wallet.d.mts",
-  "version": "0.4.69",
+  "version": "0.4.70",
   "bin": {
     "vanta-setup-workers": "./bin/setup-workers.mjs"
   },

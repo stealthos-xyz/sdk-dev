@@ -4,6 +4,7 @@ import type {FamilyExitHost,FamilyExitReview} from './family-exit-host.mjs';
 import type {FamilyDepositHostOptions,VantaFamilyDepositHost} from './family-deposit-host.mjs';
 import type {VantaFamilyEnhancedHostOptions} from './family-enhanced-host.mjs';
 export interface FamilyGenerationSelection {networkId:string;generationId?:string;asset?:'native'|'token'|`0x${string}`;}
+export interface SwapRecoveryCredit {creditId:string;amount:string;availableAt:number;status:'waiting'|'available'|'withdrawn'|'privately-claimed';recipient?:string;transactionHash?:string;}
 export function createVantaFamilyGenerationWallet(options:{
  walletController:VantaFamilyEnhancedHostOptions['walletController'];
  getStore(context:FamilyReleaseContext):Promise<VantaHostAtomicStore>|VantaHostAtomicStore;
@@ -14,6 +15,10 @@ export function createVantaFamilyGenerationWallet(options:{
 }):{
  generations():readonly Readonly<FamilyReleaseContext&{pools:readonly Readonly<{pool:string;asset:string;symbol:string;decimals:number;mode:'active'|'withdraw-only'}>[]}>[];
  openWithdrawal(selection:FamilyGenerationSelection):Promise<FamilyExitHost>;
+ openSwapRecovery(selection:FamilyGenerationSelection):Promise<{
+   list():Promise<{supported:boolean;credits:SwapRecoveryCredit[]}>;
+   authorize(input:{creditId:string;recipient:string;amount:string;gasPayer:string}):Promise<{chainId:number;to:string;value:string;data:string;deadline:number}>;
+ }>;
  openDeposit(selection:FamilyGenerationSelection&Pick<FamilyDepositHostOptions,'relayerUrl'|'walletAddress'|'getSession'|'approveDeposit'|'submitTransaction'|'authorizePartnerDeposit'>):Promise<VantaFamilyDepositHost>;
  dispose():void;
 };

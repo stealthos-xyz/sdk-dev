@@ -1,1 +1,1 @@
-export const STEALTHOS_SDK_VERSION = "0.4.69";
+export const STEALTHOS_SDK_VERSION = "0.4.70";

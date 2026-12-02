@@ -16,7 +16,8 @@ export async function createFamilyTokenApprovalJournal({chainId,genesisHash,wall
  const check=rows=>{
   if(!Array.isArray(rows)||rows.length>1)fail();
   const record=rows[0];if(!record)return null;
-  if(!hash(record.id)||!amount(record.amountAtomic)||record.data!==abi.encodeFunctionData('approve',[addresses[2],record.amountAtomic])||
+  if(!hash(record.id)||!amount(record.amountAtomic)||(record.tagged!==undefined&&(record.tagged!==true||record.mode||!record.startBlock))||
+   record.data!==abi.encodeFunctionData('approve',[addresses[2],record.amountAtomic])+(record.tagged?record.id.slice(2):'')||
    (record.transactionHash!==undefined&&!hash(record.transactionHash))||
    (record.mode!==undefined&&record.mode!=='calls')||
    (record.nonce!==undefined&&(!record.transactionHash||record.mode||!quantity(record.nonce)))||
@@ -30,9 +31,11 @@ export async function createFamilyTokenApprovalJournal({chainId,genesisHash,wall
   current.phase===expected.phase&&current.startBlock===expected.startBlock;
  return Object.freeze({
   read:async()=>check(await database.read(namespace)),
-  async reserve(amountAtomic,mode,startBlock){
+  async reserve(amountAtomic,mode,startBlock,attemptId){
    if(!amount(amountAtomic)||(mode!==undefined&&mode!=='calls')||(startBlock!==undefined&&!quantity(startBlock)))fail();
-   const candidate={id:hexlify(randomBytes(32)),amountAtomic,data:abi.encodeFunctionData('approve',[addresses[2],amountAtomic]),
+   if(attemptId!==undefined&&(!hash(attemptId)||mode||!startBlock))fail();
+   const candidate={id:attemptId??hexlify(randomBytes(32)),amountAtomic,data:abi.encodeFunctionData('approve',[addresses[2],amountAtomic])+(attemptId?attemptId.slice(2):''),
+    ...(attemptId?{tagged:true}:{}),
     ...(mode?{mode}:{}),...(startBlock===undefined?{}:{startBlock,phase:'reserved'})};
    return database.transact(namespace,rows=>{
     const existing=check(rows);return existing?{next:rows,result:{record:existing,created:false}}:{next:[candidate],result:{record:candidate,created:true}};
