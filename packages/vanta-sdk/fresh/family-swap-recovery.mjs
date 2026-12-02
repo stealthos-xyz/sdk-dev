@@ -68,7 +68,13 @@ export function createSwapRecovery({provider, walletController, scope, pool}) {
               const paid = abi.parseLog(logs[0]).args;
               if (paid.amount !== event.amount || paid.asset.toLowerCase() !== pool.asset) throw Error('Swap payout differs.');
               status = 'withdrawn'; transactionHash = logs[0].transactionHash; recipient = paid.recipient;
-            } else status = 'privately-claimed';
+            } else {
+              const claims=await readFamilyLogRange(provider,{address:scope.gateway,
+                topics:abi.encodeFilterTopics('PrivateSwapOutputDeposited',[event.escrow,event.pool,event.creditId]),
+                fromBlock:log.blockNumber,toBlock:block.number});
+              if (claims.length!==1 || claims[0].removed) throw Error('Confirmed swap settlement receipt is unavailable.');
+              status = 'privately-claimed';
+            }
           }
           result.push({creditId:event.creditId,amount:credit.row.amount.toString(),availableAt:credit.availableAt,status,recipient,transactionHash});
         }
