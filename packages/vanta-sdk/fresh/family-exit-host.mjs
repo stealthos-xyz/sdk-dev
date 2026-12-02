@@ -18,6 +18,21 @@ const fail=message=>{throw Error('Private recovery exit: '+message);},same=(a,b)
 const word=v=>typeof v==='string'&&/^0x[0-9a-f]{64}$/u.test(v),
  terminal=v=>v.phase==='finalized'||v.phase==='expired-unused'||v.phase==='failed'&&v.settled===true;
 const due=(gross,bps,min)=>{const fee=(gross*BigInt(bps)+9999n)/10000n;return fee>BigInt(min)?fee:BigInt(min);};
+function unlockedExitBatches(inventory, blocked, sourceEpoch) {
+ const batches = new Map();
+ for (const source of inventory.epochs) {
+  if (sourceEpoch === undefined || sourceEpoch === source.epoch)
+   batches.set(source.epoch, {source, selected: [], gross: 0n});
+ }
+ for (const note of inventory.notes) {
+  const batch = batches.get(note.epoch);
+  if (batch && batch.selected.length < 32 && note.status === 'spendable' && !blocked.has(note.nullifier)) {
+   batch.selected.push(note);
+   batch.gross += BigInt(note.opening.amount_units);
+  }
+ }
+ return [...batches.values()].filter(batch => batch.selected.length > 0);
+}
 let dummies;
 async function dummyPrefix(){dummies??=import('#vanta-circom-crypto').then(m=>m.buildPoseidon());const h=await dummies;
  return Array.from({length:32},(_,i)=>field(h.F.toObject(h([0x564c4b5044554d59n,BigInt(i+1)]))));}
@@ -186,17 +201,24 @@ export async function createVantaFamilyExitHost({walletController,store,provider
     // Also respect pending entries created by the preceding SDK version.
     for(const row of await store.read('enhanced-funding-preparations-v1/'+d.pool))
      if(row.phase!=='failed')for(const n of row.nullifiers??[])blocked.add(n);
-    const source=inventory.epochs.find(e=>(sourceEpoch===undefined||sourceEpoch===e.epoch)&&inventory.notes.some(n=>n.epoch===e.epoch&&n.status==='spendable'&&!blocked.has(n.nullifier)));
-    if(!source)fail('No unlocked notes are available in that source epoch.');
-    const selected=inventory.notes.filter(n=>n.epoch===source.epoch&&n.status==='spendable'&&!blocked.has(n.nullifier)).slice(0,32),width=selected.length<=8?8:32;
-    const block=await anchor(),snapshot=await both(d.pool,'sourceSnapshot',[source.epoch],block.number);
-    if(Number(snapshot.rows)!==source.rows||BigInt(snapshot.checkpoint)!==BigInt(source.checkpoint)||BigInt(snapshot.x)!==BigInt(source.x)||BigInt(snapshot.y)!==BigInt(source.y))fail('Source checkpoint changed. Refresh recovery.');
+    const batches = unlockedExitBatches(inventory, blocked, sourceEpoch);
+    if (!batches.length) fail('No unlocked notes are available in that source epoch.');
+    const inRange = batches.filter(batch => batch.gross < (1n << 120n));
+    if (!inRange.length) fail('Select a source with a total below the supported exit amount.');
+    const block=await anchor();
     const values={};for(const name of ['exitProtocolFeeBps','exitPartnerFeeBps','minimumProtocolFee','fixedPartnerExitFee','protocolFeeRecipient','partnerFeeRecipient'])values[name]=(await both(d.pool,name,[],block.number))[0];
+    const quotes = inRange.map(batch => ({
+     ...batch,
+     protocol: due(batch.gross, values.exitProtocolFeeBps, values.minimumProtocolFee),
+     partner: due(batch.gross, values.exitPartnerFeeBps, values.fixedPartnerExitFee),
+    }));
+    const payable = quotes.find(quote => quote.gross > quote.protocol + quote.partner);
+    if (!payable) fail('These notes do not cover their immutable exit fees.');
+    const {source, selected, gross, protocol, partner} = payable;
+    const width=selected.length<=8?8:32,snapshot=await both(d.pool,'sourceSnapshot',[source.epoch],block.number);
+    if(Number(snapshot.rows)!==source.rows||BigInt(snapshot.checkpoint)!==BigInt(source.checkpoint)||BigInt(snapshot.x)!==BigInt(source.x)||BigInt(snapshot.y)!==BigInt(source.y))fail('Source checkpoint changed. Refresh recovery.');
     const versioned=release.lock.contracts.some(v=>v.name==='protocol-fee-policy');
     const feePolicyHash=(await both(d.pool,versioned?'exitFeePolicyHash':'feePolicyHash',[],block.number))[0];
-    const gross=selected.reduce((sum,n)=>sum+BigInt(n.opening.amount_units),0n),protocol=due(gross,values.exitProtocolFeeBps,values.minimumProtocolFee),partner=due(gross,values.exitPartnerFeeBps,values.fixedPartnerExitFee);
-    if(gross>((1n<<120n)-1n))fail('Select a source with a total below the supported exit amount.');
-    if(gross<=protocol+partner)fail('These notes do not cover their immutable exit fees.');
     const payout=gross-protocol-partner,nonce=hexlify(randomBytes(32)),head=await provider.getBlock('latest');
     if(!head||!Number.isSafeInteger(head.timestamp))fail('Chain clock unavailable.');
     const q={chainId:r.chainId,pool:d.pool,asset:d.asset,width,sourceEpoch:source.epoch,sourceCheckpoint:source.checkpoint,recipient,
