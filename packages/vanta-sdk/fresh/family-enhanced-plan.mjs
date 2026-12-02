@@ -2,6 +2,7 @@
  * The authenticated relayer receives reservation capabilities for its three
  * execution slots; wallet spending keys and proof witnesses stay local. */
 import { Interface, recoverAddress } from "ethers";
+import {scheduledRecoveryFragments,scheduledRecoverySecrets} from './family-scheduled-recovery.mjs';
 import { ENHANCED_FIELD, enhancedField as field, enhancedAmount as amount, enhancedRandomField as random,
   enhancedAddress as address, enhancedFail as fail, enhancedHashOutputs, enhancedHashNullifiers,
   enhancedHashEnvelopes, enhancedFundingDigest, enhancedPoolAbi, enhancedSame,
@@ -110,19 +111,21 @@ export async function buildEnhancedPrivatePlan({ provider, domain, wallet, deliv
         entry.opening.amount_units !== [quote.protocolFeeAtomic, quote.partnerFeeAtomic, quote.gasReserveAtomic][i]) fail();
     return delivery.verifyRecipientNote({ recipient: quote.collectors[i].recipient, note: entry.opening });
   }), change];
-  const envelopes = [await delivery.encrypt({ recipient, note: zero }), ...quote.notes.map(n => n.envelope),
-    await delivery.encrypt({ recipient, note: change })];
+  const fragments = isBatch ? [] : scheduledRecoveryFragments({recipient:input.destination,feePolicyHash:quote.policy.feePolicyHash,schedule,policy});
+  const envelopes = [await delivery.encrypt({ recipient, note: zero, scheduleFragment:fragments[0] }), ...quote.notes.map(n => n.envelope),
+    await delivery.encrypt({ recipient, note: change, scheduleFragment:fragments[1] })];
   const commitments = outputs.map(note => note.commitment);
   const terms = await relay.terms({ requestId: quote.requestId, outputs: commitments });
   if (!enhancedSame(terms.outputs, commitments) || terms.outputsHash !== enhancedHashOutputs(commitments)) fail();
-  const amountSalt = random();
+  const secrets = isBatch ? {amountSalt:random()} : await scheduledRecoverySecrets(wallet,domain,quote.nonce,change.commitment);
+  const amountSalt = secrets.amountSalt;
   const authorizationWitness = isBatch ? null : { schema: "vanta-enhanced-authorization-witness-v1", familyTag:domain.familyTag,
     context: { chainId: String(domain.chainId), pool: domain.pool, asset: domain.asset, genesisHash: domain.genesisHash,
       generationId: domain.generationId, recipient: address(input.destination), feePolicyHash: quote.policy.feePolicyHash,
       feeTermsHash: field(terms.feeTermsHash), nonce: quote.nonce, width: String(selected.width),
       authorizationEpoch: String(schedule.authorizationEpoch), maximumWindowEpochs: String(policy.windowEpochs),
       minimumDelayEpochs: String(policy.minimumDelayEpochs), windowEnd: String(schedule.authorizationEpoch + schedule.windowEpochs) },
-    claimKey: random(), reservationSalt: random(), payoutAtomic: input.amountAtomic, amountSalt,
+    ...secrets, payoutAtomic: input.amountAtomic,
     legs: schedule.claims.map(c => ({ amountAtomic: c.amountAtomic, notBeforeEpoch: String(c.releaseEpoch), notAfterEpoch: String(c.windowEndEpoch) })) };
   let signals, claims, batch, aggregateWitness, preparedAuthorization;
   if (isBatch) {

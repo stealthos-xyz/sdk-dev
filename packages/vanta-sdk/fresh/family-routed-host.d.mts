@@ -4,6 +4,7 @@ import type {FamilyPrivateSendReview} from './family-normal-host.mjs';
 export interface FamilyRoutedReview extends Omit<FamilyPrivateSendReview,'recipient'|'phase'> {
  readonly phase:FamilyPrivateSendReview['phase']|'private-output-pending';
  readonly publicWithdrawalRecipient?:string;
+ readonly publicWithdrawalAvailableAt?:number;
  readonly privateOutput?:boolean;readonly outputAsset?:string;readonly outputDecimals?:number;readonly outputAmountAtomic?:string;readonly outputTransactionHash?:string|null;
  readonly recipient:string;readonly operation:4|5;readonly transactionTarget:string;readonly publicReceiver:string;readonly minimumOutputAtomic:string;
  readonly maximumDeliveryFeeAtomic:string;readonly destinationChainId?:number;readonly messageId?:string|null;readonly delivery?:Readonly<{phase:'awaiting-delivery'|'delivery-failed'|'delivered-finalized';messageId:string;transactionHash?:string;blockNumber?:number;blockHash?:string;amountAtomic?:string;receiver?:string}>|null;

@@ -21,6 +21,7 @@ const RECIPIENT = ["schema", "familyTag", "chainId", "genesisHash", "generationI
 
 export const FAMILY_PRIVATE_MEMO_MAX_BYTES = 80;
 const MEMO_HEADER = "\r\n\t\r \t\n\r";
+const SCHEDULE_HEADER = "\r\n\t\r \t\n\t";
 const JSON_WHITESPACE = " \t\n\r";
 const memoControl = /[\u0000-\u001f\u007f]/u;
 
@@ -41,19 +42,21 @@ export function normalizeFamilyPrivateMemo(value) {
 // commitment binding and required opening fields stay identical.
 function encodeMemoTrailer(memo) {
   if (!memo) return "";
-  const bytes = encoder.encode(memo);
+  return encodeTrailer(MEMO_HEADER,encoder.encode(memo));
+}
+function encodeTrailer(header,bytes) {
   try {
-    let text = MEMO_HEADER;
+    let text = header;
     for (const byte of bytes)
       for (let shift = 6; shift >= 0; shift -= 2) text += JSON_WHITESPACE[(byte >> shift) & 3];
     return text;
   } finally { bytes.fill(0); }
 }
 
-function decodeMemoTrailer(json) {
+function decodeTrailer(json,header) {
   const trailer = json.slice(json.lastIndexOf("}") + 1);
-  if (!trailer.startsWith(MEMO_HEADER)) return undefined;
-  const encoded = trailer.slice(MEMO_HEADER.length);
+  if (!trailer.startsWith(header)) return undefined;
+  const encoded = trailer.slice(header.length);
   if (!encoded.length || encoded.length % 4 || encoded.length / 4 > FAMILY_PRIVATE_MEMO_MAX_BYTES) return undefined;
   const bytes = new Uint8Array(encoded.length / 4);
   try {
@@ -63,7 +66,7 @@ function decodeMemoTrailer(json) {
       const offset = Math.floor(index / 4);
       bytes[offset] = (bytes[offset] << 2) | digit;
     }
-    return normalizeFamilyPrivateMemo(decoder.decode(bytes));
+    return header===SCHEDULE_HEADER?hexlify(bytes):normalizeFamilyPrivateMemo(decoder.decode(bytes));
   } catch { return undefined; }
   finally { bytes.fill(0); }
 }
@@ -231,9 +234,12 @@ export function createFamilyNoteDelivery({ domain, engine }) {
       const note = opening(supplied, tokenHash), keys = await walletKeys(wallet);
       try { return verifiedOwner(keys, note); } finally { keys.viewingPrivateKey.fill(0); }
     },
-    async encrypt({ recipient: raw, note: supplied, memo }) {
+    async encrypt({ recipient: raw, note: supplied, memo, scheduleFragment }) {
       const target = recipient(raw), note = opening(supplied, tokenHash); verifiedRecipient(target, note);
-      const trailer = encodeMemoTrailer(normalizeFamilyPrivateMemo(memo));
+      if (scheduleFragment!==undefined && (memo!==undefined || typeof scheduleFragment!=='string' ||
+          !/^0x(?:[0-9a-f]{2}){1,80}$/u.test(scheduleFragment))) fail("INVALID_INPUT");
+      const trailer = scheduleFragment===undefined ? encodeMemoTrailer(normalizeFamilyPrivateMemo(memo)) :
+        encodeTrailer(SCHEDULE_HEADER,getBytes(scheduleFragment));
       const payload = encoder.encode(JSON.stringify({ schema: note.schema, ...nativeOpening(note) }) + trailer);
       if (payload.length > RECORD_BYTES - 2) { payload.fill(0); fail("INVALID_INPUT"); }
       const clear = new Uint8Array(RECORD_BYTES), ephemeral = crypto.getRandomValues(new Uint8Array(32));
@@ -271,8 +277,9 @@ export function createFamilyNoteDelivery({ domain, engine }) {
         const note = opening({ ...decoded, ...base, research_only: true, safe_for_funds: false }, tokenHash);
         if (note.commitment !== commitment) fail("CIPHERTEXT_REJECTED");
         const verification = verifiedOwner(keys, note);
-        const memo = note.nonspendable ? undefined : decodeMemoTrailer(json);
-        return freeze({ note, verification, ...(memo ? {memo} : {}) });
+        const memo = note.nonspendable ? undefined : decodeTrailer(json,MEMO_HEADER);
+        const scheduleFragment=decodeTrailer(json,SCHEDULE_HEADER);
+        return freeze({ note, verification, ...(memo ? {memo} : {}), ...(scheduleFragment?{scheduleFragment}:{}) });
       } catch (error) {
         if (clear && error instanceof FamilyNoteDeliveryError) fail("INVALID_DELIVERY");
         throw error;

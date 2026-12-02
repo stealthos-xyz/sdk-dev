@@ -15,6 +15,11 @@ export function createVantaFamilyGenerationWallet(options:{
 }):{
  generations():readonly Readonly<FamilyReleaseContext&{pools:readonly Readonly<{pool:string;asset:string;symbol:string;decimals:number;mode:'active'|'withdraw-only'}>[]}>[];
  openWithdrawal(selection:FamilyGenerationSelection):Promise<FamilyExitHost>;
+ openScheduledRecovery(selection:FamilyGenerationSelection):Promise<{
+   list():Promise<({legacy:true;transactionHash:string}|{unverified:true;transactionHash:string}|{transactionHash:string;slot:number;amount:string;recipient:string;spent:boolean;notBeforeEpoch:string})[]>;
+   prepare(input:{transactionHash:string;slot:number;recipient:string;amount:string}):Promise<{chainId:number;to:string;value:string;data:string;deadline:number}>;
+   dispose():void;
+ }>;
  openSwapRecovery(selection:FamilyGenerationSelection):Promise<{
    list():Promise<{supported:boolean;credits:SwapRecoveryCredit[]}>;
    authorize(input:{creditId:string;recipient:string;amount:string;gasPayer:string}):Promise<{chainId:number;to:string;value:string;data:string;deadline:number}>;

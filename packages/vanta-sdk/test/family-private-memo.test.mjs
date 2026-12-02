@@ -53,3 +53,17 @@ test('an external recipient can open its note while a different wallet cannot',a
  assert.equal((await delivery.decrypt({wallet:owner,envelope,commitment:note.commitment})).note.commitment,note.commitment);
  assert.equal(await delivery.decrypt({wallet:other,envelope,commitment:note.commitment}),null);
 });
+
+test('schedule fragments survive an owned note restore without changing its size or memo',async()=>{
+ const delivery=createFamilyNoteDelivery({domain,engine}),owner=makeWallet(),other=makeWallet();
+ const recipient=await delivery.walletRecipient(owner);
+ for(const bytes of [72,73]){
+  const scheduleFragment=hexlify(crypto.getRandomValues(new Uint8Array(bytes)));
+  const envelope=await delivery.encrypt({recipient,note,scheduleFragment});
+  assert.equal(envelope.length,2+829*2);
+  const recovered=await delivery.decrypt({wallet:owner,envelope,commitment:note.commitment});
+  assert.equal(recovered.scheduleFragment,scheduleFragment);
+  assert.equal(recovered.memo,undefined);
+  assert.equal(await delivery.decrypt({wallet:other,envelope,commitment:note.commitment}),null);
+ }
+});
