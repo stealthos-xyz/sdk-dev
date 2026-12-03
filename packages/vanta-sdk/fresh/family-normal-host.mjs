@@ -27,7 +27,7 @@ import {prepareFamilyRoutedPlan,proveFamilyRoutedPlan} from './family-normal-pla
 import {getCompiledVantaFamilyProofResources} from './family-proof-resources.mjs';
 import {validateVantaFamilyFundingResources} from './family-funding-resources.mjs';
 import {familyRouteAbi,familyRoutePredictMethod,familyRoutedAbi,validateFamilyRoute,encodeFamilyRoutedCall,validateSavedFamilyRoutedCall,familyRouteHash} from './family-routed-wire.mjs';
-import {hasPrivateSwapOutput,privateSwapOutputScope,privateSwapOutputEscrow,verifyPrivateSwapOutput} from './family-private-swap-output-wire.mjs';
+import {hasPrivateSwapOutput,privateSwapOutputScope,privateSwapOutputEscrow,supportsTimedSwapWithdrawal} from './family-private-swap-output-wire.mjs';
 import {createPrivateSwapHost} from './family-private-swap-settlement.mjs';
 import {createFamilyBridgeDeliveryMonitor} from './family-bridge-delivery.mjs';
 import {allocateFamilyBatchPayouts} from './family-batch-review.mjs';
@@ -123,7 +123,19 @@ async function createNormalHost({walletController,store,provider,verificationPro
   ...(routed?{transactionTarget:targetFor(row),publicReceiver:row.route.receiver,minimumOutputAtomic:row.route.minimumOutput,maximumDeliveryFeeAtomic:row.route.maximumDeliveryFee,
    ...(row.outputAmountAtomic?{outputAmountAtomic:row.outputAmountAtomic}:{}),
    ...(operation===5?{destinationChainId:routes.destination.chainId,messageId:row.messageId??null,delivery:row.delivery??null}:{})}:{})});
+ async function hasTimedRecovery(intent) {
+  const output = getCompiledVantaFamilyProofResources(release, releaseContext).funding.pools.find(p => p.pool === intent.outputPool);
+  if (!privateScope || !output || output.pool === d.pool) fail('Invalid private swap destination.');
+  const block = await anchor();
+  const results = await Promise.all([provider,verificationProvider].map(p => supportsTimedSwapWithdrawal(p,privateScope,output,block)));
+  live();
+  return results.every(Boolean);
+ }
+ async function requireTimedRecovery(intent) {
+  if (intent && !await hasTimedRecovery(intent)) fail('New private swaps require a gateway with 24-hour public recovery.');
+ }
  const simulate=async row=>{if(!row.calldata||keccak256(row.calldata)!==row.calldataHash)fail('Saved calldata differs.');await verifyOperation();
+  await requireTimedRecovery(row.privateOutput);
   if(row.batch){
    const scope=batchScope(),block=await provider.getBlock('latest');
    await verifyFamilyBatchPayout(provider,scope,d.pool,d.poolCodehash,block.number);
@@ -155,11 +167,10 @@ async function createNormalHost({walletController,store,provider,verificationPro
    const gross=BigInt(input.amountAtomic);
    const batchRecipients=input.payments?.length;
    if(privateScope&&!input.privateOutput)fail('A private swap output is required.');
-   let verifyOutput=async()=>{};
    if(input.privateOutput){
     const scope=privateSwapOutputScope(release),intent=input.privateOutput,output=getCompiledVantaFamilyProofResources(release,releaseContext).funding.pools.find(p=>p.pool===intent.outputPool);
     if(operation!==4||!output||intent.outputPool===(d.pool)||privateSwapOutputEscrow(scope,{pool:output.pool,owner:intent.owner,salt:intent.salt})!==input.receiver)fail('Private swap receiver differs.');
-    verifyOutput=async()=>{const at=await anchor();await verifyPrivateSwapOutput(provider,scope,output.pool,output.poolCodehash,at.number);};
+    await requireTimedRecovery(intent);
    }
    const requestGas=width=>post('gas',{asset,partnerHandle:input.partnerHandle,operation,width,maximumDeliveryFee:routed?input.maximumDeliveryFeeAtomic??'0':'0',...(batchRecipients?{batchRecipients}:{}),...(input.privateOutput?{privateOutput:input.privateOutput}:{})});
    // Fees and the usual gas width do not depend on private note recovery.
@@ -174,8 +185,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    // Initiate the network reads before any optional proof-runtime warmup.
    const reviewWork=Promise.all([selection,selection.then(s=>s.width===8&&standardGas?standardGas:requestGas(s.width)),
     feePolicy,
-    routed?prepareFamilyNetRoute({provider,verificationProvider,releaseContext,asset,operation,slippageBps:input.slippageBps??100,receiver:input.receiver}):null,
-    verifyOutput()]);
+    routed?prepareFamilyNetRoute({provider,verificationProvider,releaseContext,asset,operation,slippageBps:input.slippageBps??100,receiver:input.receiver}):null]);
    void api.warmProofRuntime().catch(()=>{});
    const [selected,gas,feeReview,netRoute]=await reviewWork;live();
    if(gas.schema!=='stealthos-family-relay-gas-v1'||gas.pool!==d.pool||gas.asset!==d.asset||gas.generationId!==r.generationId||gas.operation!==operation||gas.width!==selected.width||
@@ -203,6 +213,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    const recipient=operation===0&&!batch?getAddress(input.recipient).toLowerCase():input.recipient;
    live();if(busy)fail('Another transfer is in progress.');busy=true;let id,reserved=false,saved=false;
    try{if(operation===1)requireFamilyRecipientForPool(recipient,r);
+    await requireTimedRecovery(input.privateOutput);
     await enabled();if(typeof amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||BigInt(amountAtomic)>=(1n<<120n))fail('Enter a positive supported amount.');
     const [,recovered,blocked]=await Promise.all([verifyOperation(),inventory(),fences.blocked()]);const initial=selectFamilyPrivateSendNotes(recovered,blocked,BigInt(expectedReview.totalDebitAtomic)+(operation===1?1n:2n),gas.width);
     if(!initial)fail('Insufficient unlocked private balance.');
@@ -289,7 +300,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
       if(operation===1){
        try{requireFamilyRecipientForPool(row.review.recipient,r);}catch{validRoute=false;}
       }
-      if(validRoute)hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
+      if(validRoute && (!row.privateOutput || await hasTimedRecovery(row.privateOutput)))hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
      }
     }
     if(hash){if(!word(hash))fail('Invalid relayer transaction hash.');row=await set(preparedId,r=>({...r,transactionHash:hash}));}}

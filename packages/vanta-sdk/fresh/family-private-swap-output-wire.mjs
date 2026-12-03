@@ -67,6 +67,27 @@ export async function verifyPrivateSwapOutput(provider,scope,pool,poolCodehash,b
  if(keccak256(gateway)!==scope.gatewayCodehash||keccak256(escrow)!==scope.escrowCodehash||privateSwapOutputAbi.decodeFunctionResult('poolCodeHash',pinned)[0]!==poolCodehash||
   address(privateSwapOutputAbi.decodeFunctionResult('escrowImplementation',implementation)[0])!==address(scope.escrowImplementation))fail();
 }
+// Only new source swaps need this capability. Private settlement of an existing
+// credit must keep working on signed gateways that predate public withdrawals.
+export async function supportsTimedSwapWithdrawal(provider, scope, pool, block) {
+ const abi = privateSwapOutputAbi;
+ await verifyPrivateSwapOutput(provider, scope, pool.pool, pool.poolCodehash, block.number);
+ const read = async (name, args) => {
+  const bytes = await provider.call({to:scope.gateway, data:abi.encodeFunctionData(name,args), blockTag:block.number});
+  if (bytes === '0x') return null;
+  const [value] = abi.decodeFunctionResult(name, bytes);
+  return bytes === abi.encodeFunctionResult(name, [value]) ? value : null;
+ };
+ try {
+  const delay = await read('PUBLIC_WITHDRAWAL_DELAY', []);
+  const unusedCredit = await read('publicWithdrawalAvailableAt', ['0x' + '00'.repeat(32)]);
+  if ((await provider.getBlock(block.number))?.hash !== block.hash) throw Error('Swap recovery block changed. Retry the quote.');
+  return delay === 86400n && unusedCredit === 0n;
+ } catch (error) {
+  if (error.code === 'CALL_EXCEPTION' && error.data === '0x') return false;
+  throw error;
+ }
+}
 export function inspectPrivateSwapOutputClaim(scope,calldata,credit){
  const call=privateSwapOutputAbi.parseTransaction({data:calldata});
  if(call?.name!=='claim'||privateSwapOutputAbi.encodeFunctionData(call.fragment,call.args)!==calldata||!credit)fail();

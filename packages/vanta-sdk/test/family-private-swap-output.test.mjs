@@ -3,12 +3,42 @@ import assert from 'node:assert/strict';
 import {TypedDataEncoder,id,keccak256,ZeroAddress} from 'ethers';
 import {depositPoolAbi} from '../fresh/family-deposit-wire.mjs';
 import {privateSwapOutputScope,privateSwapOutputEscrow,privateSwapOutputDomain,privateSwapOutputClaimTypes,privateSwapOutputAbi,
- derivePrivateSwapOutputSigner,inspectPrivateSwapOutputClaim} from '../fresh/family-private-swap-output-wire.mjs';
+ derivePrivateSwapOutputSigner,inspectPrivateSwapOutputClaim,supportsTimedSwapWithdrawal} from '../fresh/family-private-swap-output-wire.mjs';
 const scope={networkId:'eip155:6281971',genesisHash:id('genesis'),generationId:id('generation'),setupId:id('setup'),familyTag:id('family'),
  gateway:'0x1111111111111111111111111111111111111111',gatewayCodehash:id('gateway'),escrowImplementation:'0x2222222222222222222222222222222222222222',escrowCodehash:id('escrow')};
 const pool='0x3333333333333333333333333333333333333333',relayer='0x4444444444444444444444444444444444444444',salt=id('route');
 const wallet={privateWalletKeys:async()=>({masterSeed:new Uint8Array(32).fill(17)})};
 const zero='0x'+'00'.repeat(32);
+test('new private swaps require an authenticated gateway with both 24-hour recovery getters', async () => {
+ const pins = {...scope,gatewayCodehash:keccak256('0x11'),escrowCodehash:keccak256('0x22')};
+ const output = {pool,poolCodehash:id('pool')}, block = {number:101,hash:id('block')};
+ const results = {poolCodeHash:output.poolCodehash,escrowImplementation:scope.escrowImplementation,
+  PUBLIC_WITHDRAWAL_DELAY:86400n,publicWithdrawalAvailableAt:0n};
+ const provider = {
+  getBlock:async () => block,
+  getCode:async address => address === scope.gateway ? '0x11' : '0x22',
+  call:async ({data,blockTag,to}) => {
+   assert.equal(to,scope.gateway);
+   assert.equal(blockTag,block.number);
+   const {name} = privateSwapOutputAbi.parseTransaction({data});
+   return results[name] === null ? '0x' : privateSwapOutputAbi.encodeFunctionResult(name,[results[name]]);
+  },
+ };
+ const check = () => supportsTimedSwapWithdrawal(provider,pins,output,block);
+ assert.equal(await check(),true);
+ for (const delay of [null,0n,86399n,86401n]) {
+  results.PUBLIC_WITHDRAWAL_DELAY=delay;
+  assert.equal(await check(),false);
+ }
+ results.PUBLIC_WITHDRAWAL_DELAY=86400n;
+ results.publicWithdrawalAvailableAt=null;
+ assert.equal(await check(),false);
+ results.publicWithdrawalAvailableAt=0n;
+ provider.getBlock=async()=>({...block,hash:id('reorg')});
+ await assert.rejects(check,/block changed/);
+ provider.getCode=async()=>'0x99';
+ await assert.rejects(check,/release binding/);
+});
 async function packet(quoteFields={}){
  const signer=await derivePrivateSwapOutputSigner(wallet,scope,{pool,salt}),owner=signer.owner;
  const payer=privateSwapOutputEscrow(scope,{pool,owner,salt});
