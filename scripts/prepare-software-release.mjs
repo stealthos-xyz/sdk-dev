@@ -33,6 +33,8 @@ const pin=async(name,extension)=>{
 };
 const publication={...prior,version,wrapperSourceCommit,
  sdkPackage:await pin(archive,'.tgz'),sdkBundle:await pin('sdk-browser.mjs','.mjs'),sdkWorker:await pin('sdk-worker.js','.js')};
+assert.equal(publication.sdkPackage.sha256,'51d1409c5e5cd8bd7cae15814c96fec843cb64b7e0aca7438d09c4f300500ee5',
+ 'SDK 0.4.71 must reproduce the archive pinned by the customer and partner development apps');
 const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
 const publicationDigest=keccak256(toUtf8Bytes('STEALTHOS_VANTA_BROWSER_SDK_PUBLICATION_V1:'+canonical(publication)));
 const retained=v=>Object.fromEntries(Object.entries(v).filter(([key])=>!['version','wrapperSourceCommit','sdkPackage','sdkBundle','sdkWorker'].includes(key)));

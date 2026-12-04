@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/build.mjs'
       - 'scripts/prepare-software-release.mjs'
       - '.github/workflows/software-release-candidate.yml'
       - 'packages/vanta-sdk/**'

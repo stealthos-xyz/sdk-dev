@@ -1,4 +1,4 @@
-import {cp, mkdir, mkdtempDisposable} from 'node:fs/promises';
+import {chmod, cp, mkdir, mkdtempDisposable} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {join, resolve, basename} from 'node:path';
 
@@ -18,6 +18,9 @@ for (const script of ['build.mjs', 'check-family-package.mjs']) {
   if (child.error) throw child.error;
   if (child.status !== 0) process.exit(child.status ?? 1);
 }
+// The development apps pin the archive with mode 0644 for this npm bin.
+// Normalize the staging copy so Unix and Windows produce the same archive.
+await chmod(join(sdk, 'bin/setup-workers.mjs'), 0o644);
 const pack = spawnSync(process.execPath, [process.env.npm_execpath, 'pack', '--json', '--ignore-scripts', '--pack-destination', output], {
   cwd: sdk, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
 });
