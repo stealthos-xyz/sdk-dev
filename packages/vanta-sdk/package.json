@@ -71,6 +71,7 @@
     "browser/partner-app.d.mts",
     "browser/partner-app.mjs",
     "browser/partner-progress.mjs",
+    "browser/serial-wallet-provider.mjs",
     "dist/vendor/THIRD_PARTY_NOTICES.txt",
     "dist/vendor/circom-crypto.browser.js",
     "dist/vendor/licenses",

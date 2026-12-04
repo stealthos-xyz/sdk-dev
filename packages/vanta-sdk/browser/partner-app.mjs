@@ -1,5 +1,6 @@
 import {hexlify,toUtf8Bytes,verifyMessage} from 'ethers';
 import {createStealthOSAppWallet} from './app-wallet.mjs';
+import {createSerialWalletProvider} from './serial-wallet-provider.mjs';
 import {getCompiledFamilyEvmRelease} from '../fresh/family-network.mjs';
 import {normalizePartnerApplication,partnerApplicationHash} from '../fresh/partner-application.mjs';
 import {resolvePartnerRpcEndpoints} from '../fresh/family-rpc.mjs';
@@ -26,6 +27,8 @@ async function openPartner({configuration:c,provider,asset='native',workerUrl,on
  if(current?.handleId!==c.handleId||current.handle!==c.partnerHandle||current.networkId!==c.networkId||
   current.generationId!==c.generationId||current.setupId!==release.pins.setupId||partnerApplicationHash(current.app)!==partnerApplicationHash(application))
   throw Error('Public app configuration differs from its registered identity.');
+ const transport=createSerialWalletProvider(provider,c.networkId);
+ provider=transport;
  let token=null,expires=0,wallet=null;
  const post=async(path,body)=>{const response=await fetch(new URL('/api/vanta-v8/session/'+path,c.serviceUrl),{method:'POST',credentials:'omit',redirect:'error',
   headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -43,9 +46,11 @@ async function openPartner({configuration:c,provider,asset='native',workerUrl,on
   if(session.wallet!==selected||session.partnerHandleId!==c.handleId||typeof session.token!=='string'||session.expiresAt<=Date.now()/1000)throw Error('Unexpected app session.');
   token=session.token;expires=session.expiresAt;wallet=selected;return token;
  };
- const bridge=await createStealthOSAppWallet({provider,asset,workerUrl,getSessionToken,serviceUrl:c.serviceUrl,...(paymentRecipient?{paymentRecipient}:{}),
+ let bridge;
+ try{bridge=await createStealthOSAppWallet({provider,asset,workerUrl,getSessionToken,serviceUrl:c.serviceUrl,...(paymentRecipient?{paymentRecipient}:{}),
   rpcUrl:rpc.primary,verificationRpcUrl:rpc.verification,artifactBaseUrl:c.artifactBaseUrl,assetConfiguration:{url:c.assetConfigurationUrl,handleId:c.handleId},
-  onLocked});
+  onLocked:reason=>{transport.invalidate();onLocked?.(reason);}});}
+ catch(error){transport.dispose();throw error;}
  let previewPending;
  async function fetchNetworkGas(){
    bridge.getEnhancedHost();
@@ -64,6 +69,7 @@ async function openPartner({configuration:c,provider,asset='native',workerUrl,on
    return {gasPriceWei:value.gasPriceWei,blockNumber:value.blockNumber,blockHash:value.blockHash};
  }
  const client={...bridge,
+  dispose(){transport.dispose();bridge.dispose();},
   reconcileTransaction:input=>reconcilePartnerTransaction(bridge,input),
   previewNetworkGas(){
    return previewPending??=fetchNetworkGas().finally(()=>{previewPending=undefined;});
