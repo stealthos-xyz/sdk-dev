@@ -50,6 +50,15 @@ export async function connectVanta(provider, onLocked) {
 
 Pass the selected wallet connector's EIP-1193 provider, not a guessed injected provider. The returned client binds the application, network, partner and customer session. It handles the customer's on-demand wallet session authentication. A service JWT or HMAC secret must never be passed to your client.
 
+### MyDoge v3 (DogeOS Chikyū)
+
+Inside MyDoge's in-app browser, use the selected native EIP-1193 provider announced through EIP-6963 (`rdns: com.mydoge.wallet`), or the official DogeOS SDK's EVM `useAccount().currentProvider`. Connect through an explicit user tap before opening Vanta; do not call `eth_accounts` on initial page load in MyDoge. Pass the connected provider to the existing private-wallet or public-payment entry point. The matching StealthOS configuration must specify Chikyū (`eip155:6281971` / `0x5fdaf3`) and the registered HTTPS app origin. For ordinary mobile browsers use the host's supported MyDoge connection/deep-link flow rather than assuming WalletConnect availability.
+
+The development transport serializes wallet requests, checks the live signer and network immediately before approvals, forwards lifecycle events, and never automatically retries a broadcast. MyDoge versions without account-change events require fresh account checks; the host should dispose/reconnect on native account, wallet, chain, or lock changes. Keep other app requests on the same serialized DogeOS provider, and use configured RPC endpoints for polling. No MyDoge seed phrase or private key is passed into Vanta. The StealthOS private-wallet recovery words are separate from MyDoge's wallet credentials.
+
+This is development compatibility, not a new signed release or a claim of device qualification. Validate on MyDoge v3 on Android and iOS using a registered HTTPS test origin, both Classic and Social EVM wallet accounts, native DOGE and ERC-20 approvals/deposits, withdrawal consent, account/chain changes, rejected/ambiguous approvals, background lock and original-intent reconciliation. Do not use mainnet funds. See the [official MyDoge reference](https://docs.dogeos.com/en/sdk/mydoge-reference) and [integration guide](https://docs.dogeos.com/en/sdk/mydoge).
+
+
 ## 5. Wallet, balance and receiving lifecycle
 
 | Task | Public client methods |
