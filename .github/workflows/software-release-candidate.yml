@@ -1,4 +1,4 @@
-name: SDK 0.4.69 release candidate
+name: SDK 0.4.71 release candidate
 on:
   push:
     branches: [main]
@@ -34,7 +34,7 @@ jobs:
         run: node scripts/prepare-software-release.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: unsigned-sdk-0.4.69
+          name: unsigned-sdk-0.4.71
           path: .release-candidate/
           include-hidden-files: true
           retention-days: 14

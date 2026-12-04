@@ -14,12 +14,12 @@ const previous=JSON.parse(await readFile(join(root,'releases/0.4.68/publication.
 const priorDigest=assertSignedChikyuSdkPublication(previous);
 const {signature,artifactBaseUrl,...prior}=previous;
 const version=JSON.parse(await readFile(join(root,'packages/vanta-sdk/package.json'),'utf8')).version;
-assert.equal(version,'0.4.69');
+assert.equal(version,'0.4.71');
 const wrapperSourceCommit=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
 assert.match(wrapperSourceCommit,/^[a-f0-9]{40}$/u);
 const archive='stealthos-vanta-sdk-'+version+'.tgz';
 await mkdir(destination,{recursive:true});
-const extract=await mkdtemp(join(root,'.release-0469-'));
+const extract=await mkdtemp(join(root,'.release-candidate-'));
 try{
  execFileSync('tar',['-xzf',join(root,'.build',archive),'-C',extract]);
  await copyFile(join(root,'.build',archive),join(destination,archive));
