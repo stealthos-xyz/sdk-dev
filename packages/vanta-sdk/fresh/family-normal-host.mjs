@@ -118,7 +118,14 @@ async function createNormalHost({walletController,store,provider,verificationPro
  // Only read-only review may reuse the display checkpoint. Funded preparation
  // and reconciliation always call the independent canonical inventory above.
  const reviewInventory=()=>recoverFamilyCanonicalNotes({provider,verificationProvider,delivery,wallet,deploymentBlock:d.deploymentBlock,displayCache:getReviewDisplayCache?.()});
+ const markStale=async(row,reply)=>{
+  if(reply?.state!=='quote-stale')return row;
+  if(reply.transactionHash!==null||reply.transactionDigest!==row.calldataHash)fail('Relayer rejection differs from the submitted packet.');
+  // Keep signed inputs armed until canonical expiry checks prove they are unused.
+  return set(row.id,current=>current.phase==='submitting'&&!current.transactionHash?{...current,quoteStale:true,recoveryOnly:true}:current);
+ };
  const review=row=>Object.freeze({...row.review,preparedId:row.id,phase:row.phase,transactionHash:row.transactionHash??null,transactionDigest:row.calldataHash??null,
+  ...(row.quoteStale&&row.phase==='submitting'&&!row.transactionHash?{quoteStale:true}:{}),
   ...(row.batch?{batch:true,recipientCount:row.batch.recipients.length,payments:row.review.payments}:{}),
   ...(routed?{transactionTarget:targetFor(row),publicReceiver:row.route.receiver,minimumOutputAtomic:row.route.minimumOutput,maximumDeliveryFeeAtomic:row.route.maximumDeliveryFee,
    ...(row.outputAmountAtomic?{outputAmountAtomic:row.outputAmountAtomic}:{}),
@@ -220,12 +227,14 @@ async function createNormalHost({walletController,store,provider,verificationPro
     const requestRoute=routed?{operation,receiver:getAddress(input.receiver).toLowerCase(),amount:amountAtomic,
      minimumOutput:input.minimumOutputAtomic,maximumDeliveryFee:input.maximumDeliveryFeeAtomic??'0',...(input.privateOutput?{...input.privateOutput}:{} )}:undefined;
     if(routed&&(!/^[1-9][0-9]{0,36}$/u.test(requestRoute.minimumOutput)||! /^(0|[1-9][0-9]{0,20})$/u.test(requestRoute.maximumDeliveryFee)))fail('Enter valid minimum output and bridge fee limits.');
-    const block=await anchor(),policy=await readVantaFamilyProtocolFees({provider,verificationProvider,pool:d.pool,releaseContext,blockTag:block.number}),
+    const block=await anchor(),
      prequoteBody=selected=>({asset,partnerHandle,sourceEpoch:selected.source.epoch,width:selected.width,payer,gasQuoteToken:gas.token,
       ...(operation===0?{operation:0,...(batch?{batch}:{withdrawal:{recipient,amount:amountAtomic}})}:{}),...(routed?{route:requestRoute}:{})});
     const payout=batch?batchScope():undefined;
     if(batch)await verifyFamilyBatchPayout(provider,payout,d.pool,d.poolCodehash,block.number);
-    let prequote=await post('prequote',prequoteBody(initial));
+    if(gas.expiresAt<=block.timestamp+60)fail('The gas quote expired during preparation. Review a fresh quote.');
+    let [prequote,policy]=await Promise.all([post('prequote',prequoteBody(initial)),
+     readVantaFamilyProtocolFees({provider,verificationProvider,pool:d.pool,releaseContext,blockTag:block.number})]);
     const membership=await registry.resolveMembership({asset,basePartnerId:BigInt(prequote.partnerHandleId),operation,relation:'combined'});
     const n=BigInt(amountAtomic),protocol=(n*BigInt(policy.rates[operation])+9999n)/10000n,partner=(n*BigInt(membership.feeBps)+9999n)/10000n,
      protocolDue=protocol>BigInt(prequote.minimumProtocolFee)?protocol:BigInt(prequote.minimumProtocolFee),partnerDue=partner>membership.feeMinimum?partner:membership.feeMinimum;
@@ -276,6 +285,11 @@ async function createNormalHost({walletController,store,provider,verificationPro
     await checkPriorSpendEvidence({store,pool:d.pool,generationId:r.generationId,nullifiers:row.nullifiers,head:await anchor(),provider,verificationProvider,fences});
     live();await fences.armForSubmission(preparedId);unsigned=null;row=await set(preparedId,r=>({...r,phase:'submitting'}));
     const sent=await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata});
+    if(sent?.state==='quote-stale'){
+     row=await markStale(row,sent);
+     if(row.phase==='submitting'&&row.quoteStale&&!row.transactionHash)fail('Network fees changed before submission. Review a fresh quote after the previous authorization expires.');
+     return review(row);
+    }
     if(!/^0x[0-9a-f]{64}$/iu.test(sent?.transactionHash??''))fail('Submission outcome is uncertain; reconcile before continuing.');
     row=await set(preparedId,r=>({...r,transactionHash:sent.transactionHash.toLowerCase()}));
     return row.batch?review(row):api.reconcile({preparedId});
@@ -291,16 +305,25 @@ async function createNormalHost({walletController,store,provider,verificationPro
      return {...rest,phase:'submitting',recoveryOnly:true};
     });
    }
-   if(row.schema==='stealthos-family-private-send-v2'&&row.phase==='submitting'&&!row.transactionHash&&!row.recoveryOnly){const status=await post('status',{prequoteToken:row.prequoteToken,calldata:row.calldata});
+   if(row.schema==='stealthos-family-private-send-v2'&&row.phase==='submitting'&&!row.transactionHash&&!row.recoveryOnly){const status=await post('status',{prequoteToken:row.prequoteToken,calldata:row.calldata}).catch(()=>{live();return {};});
+    row=await markStale(row,status);
     let hash=status.transactionHash;
-    if(!hash&&!row.recoveryOnly&&row.authenticatedFeeRoutes===true&&status.state==='not-submitted'){
+    if(!hash&&!row.statusRetry&&!row.recoveryOnly&&row.authenticatedFeeRoutes===true&&status.state==='not-submitted'){
      const now=await provider.getBlock('latest');
      if(now?.timestamp<row.q.deadline-15){
       let validRoute=true;
       if(operation===1){
        try{requireFamilyRecipientForPool(row.review.recipient,r);}catch{validRoute=false;}
       }
-      if(validRoute && (!row.privateOutput || await hasTimedRecovery(row.privateOutput)))hash=(await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata})).transactionHash;
+      if(validRoute && (!row.privateOutput || await hasTimedRecovery(row.privateOutput))){
+       // Claim a single recovery retry across tabs, reloads and ambiguous responses.
+       const claim=hexlify(randomBytes(16));
+       row=await set(preparedId,r=>r.phase==='submitting'&&!r.recoveryOnly&&!r.transactionHash&&!r.statusRetry?{...r,statusRetry:claim}:r);
+       if(row.statusRetry===claim){
+        const retried=await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata}).catch(()=>{live();return {};});
+        row=await markStale(row,retried);hash=retried.transactionHash;
+       }
+      }
      }
     }
     if(hash){if(!word(hash))fail('Invalid relayer transaction hash.');row=await set(preparedId,r=>({...r,transactionHash:hash}));}}

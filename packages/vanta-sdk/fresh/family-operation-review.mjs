@@ -17,10 +17,11 @@ export function familyTotalSpendAmounts({maximumDebitAtomic,gasReserveAtomic,fee
  if(!rules||![rules.protocolBps,rules.partnerBps].every(v=>Number.isInteger(v)&&v>=0&&v<=10000))fail('Invalid total-spend fee rules.');
  const pmin=uint(rules.protocolMinimum,true),amin=uint(rules.partnerMinimum,true),amax=uint(rules.partnerMaximum,true);
  const fees=n=>{const p=(n*BigInt(rules.protocolBps)+9999n)/10000n,a=(n*BigInt(rules.partnerBps)+9999n)/10000n;return[p>pmin?p:pmin,a>amin?a:amin];};
- if(gas>=budget)fail('The entered amount does not cover the network fee.');
+ const [minimumProtocol,minimumPartner]=fees(1n);
+ const minimumDebit=gas+minimumProtocol+minimumPartner+1n;
+ if(budget<minimumDebit)fail('The entered amount does not cover the fees and network fee. Minimum total: '+minimumDebit+' atomic units. Network reserve: '+gas+' atomic units.');
  let low=0n,high=budget-gas;
  while(low<high){const n=(low+high+1n)/2n,[p,a]=fees(n);if(n+p+a+gas<=budget)low=n;else high=n-1n;}
- if(low<=0n)fail('The entered amount does not cover the fees and network fee.');
  const[p,a]=fees(low);if(a>amax)fail('Partner fee exceeds its registered maximum.');
  const debit=low+p+a+gas;
  return Object.freeze({amountAtomic:low.toString(),protocolFeeAtomic:p.toString(),partnerFeeAtomic:a.toString(),gasReserveAtomic:gas.toString(),totalDebitAtomic:debit.toString(),unspentAmountAtomic:(budget-debit).toString()});

@@ -572,7 +572,7 @@ function normalizeVantaFamilyHandle(value2) {
 }
 
 // fresh/family-rpc.mjs
-import { JsonRpcProvider } from "ethers";
+import { FetchRequest, JsonRpcProvider } from "ethers";
 
 // fresh/family-network.mjs
 import { getAddress as getAddress3, getBytes as getBytes2, keccak256 as keccak2563, sha256 as sha2566, toUtf8Bytes as toUtf8Bytes3, verifyMessage as verifyMessage2 } from "ethers";
@@ -641,7 +641,8 @@ function validateVantaFamilyFundingResources(raw, release) {
   const locks = release.lock.contracts.filter((v) => v.kind === "pool");
   required(Array.isArray(raw.pools) && raw.pools.length === locks.length && raw.pools.length > 0 && raw.pools.length <= 8, "one host configuration per signed pool is required");
   const pools = raw.pools.map((p) => {
-    exact3(p, ["pool", "asset", "poolCodehash", "deploymentBlock", "assetSymbol", "assetDecimals", "protocolBps", "relayerAddress", "hostPolicy"]);
+    exact3(p, ["pool", "asset", "poolCodehash", "deploymentBlock", "assetSymbol", "assetDecimals", "protocolBps", "relayerAddress", "hostPolicy", ...Object.hasOwn(p, "depositNonceMode") ? ["depositNonceMode"] : []]);
+    required(!Object.hasOwn(p, "depositNonceMode") || p.depositNonceMode === "isolated-v2", "invalid deposit nonce mode");
     required(
       [p.pool, p.asset, p.relayerAddress].every((v) => ADDRESS2.test(v)) && BigInt(p.pool) > 0n && BigInt(p.relayerAddress) > 0n && WORD2.test(p.poolCodehash) && BigInt(p.poolCodehash) > 0n && locks.some((v) => v.address.toLowerCase() === p.pool && v.codehash.toLowerCase() === p.poolCodehash) && Number.isSafeInteger(p.deploymentBlock) && p.deploymentBlock > 0 && /^[A-Za-z0-9][A-Za-z0-9._-]{0,23}$/u.test(p.assetSymbol) && Number.isSafeInteger(p.assetDecimals) && p.assetDecimals >= 0 && p.assetDecimals <= 36 && Number.isInteger(p.protocolBps) && p.protocolBps >= 0 && p.protocolBps <= 1e4,
       "invalid signed pool identity or display/fee pins"

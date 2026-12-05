@@ -18,7 +18,7 @@ test('entered totals include all fees for native and ERC20 precisions, including
 test('fee minima, maxima, zero rates and fees exceeding the entered budget remain enforced',()=>{
  const q=familyTotalSpendAmounts({maximumDebitAtomic:'100',gasReserveAtomic:'10',feeRules:{...rules,protocolBps:0,partnerBps:0,protocolMinimum:'3',partnerMinimum:'2'}});
  assert.deepEqual(q,{amountAtomic:'85',protocolFeeAtomic:'3',partnerFeeAtomic:'2',gasReserveAtomic:'10',totalDebitAtomic:'100',unspentAmountAtomic:'0'});
- for(const maximumDebitAtomic of['1','10','14'])assert.throws(()=>familyTotalSpendAmounts({maximumDebitAtomic,gasReserveAtomic:'10',feeRules:{...rules,protocolMinimum:'3',partnerMinimum:'2'}}),/does not cover/);
+ for(const maximumDebitAtomic of['1','10','14'])assert.throws(()=>familyTotalSpendAmounts({maximumDebitAtomic,gasReserveAtomic:'10',feeRules:{...rules,protocolMinimum:'3',partnerMinimum:'2'}}),/Minimum total: 16 atomic units\. Network reserve: 10 atomic units/);
  assert.throws(()=>familyTotalSpendAmounts({maximumDebitAtomic:'1000000',gasReserveAtomic:'1',feeRules:{...rules,partnerMaximum:'1'}}),/registered maximum/);
  assert.throws(()=>assertFamilyReviewedFees({...quote,grossAmountAtomic:'104'},quote),/total spend/);
 });

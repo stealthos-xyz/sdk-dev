@@ -156,3 +156,56 @@ test('a public wallet reviews and submits a payment link without a private walle
   assert.equal(approvals,1);assert.equal(submits,1);assert.equal(sent.transactionHash,f.W(9));
  }finally{host.dispose();}
 });
+
+test('a durably rejected packet stops retries and keeps inputs armed until verified expiry',async()=>{
+ const {options,store,namespace}=f.setup(),item=f.row(),chain=f.state;
+ const original=options.fetcher;let submits=0,statusReads=0;
+ options.fetcher=async(url,input)=>{
+  const op=new URL(url).pathname.split('/').pop();
+  if(op==='submit'){submits++;return Response.json({state:'quote-stale',transactionHash:null,transactionDigest:item.calldataHash});}
+  if(op==='status'){statusReads++;return Response.json({state:'not-submitted',transactionHash:null});}
+  return original(url,input);
+ };
+ await store.transact(namespace,()=>({next:[item],result:null}));
+ const fences=createFamilySpendFence({store,pool:item.pool});await fences.reserve(item);
+ const host=await createVantaFamilyPrivateSendHost(options);
+ try{
+  await assert.rejects(host.execute({preparedId:item.id}),/Review a fresh quote/);
+  assert.equal((await host.reconcile({preparedId:item.id})).quoteStale,true);
+  assert.equal((await fences.reservations())[0].armed,true);
+  chain.time=item.q.deadline+100;
+  assert.equal((await host.reconcile({preparedId:item.id})).phase,'expired-unused');
+  assert.equal((await fences.reservations()).length,0);
+  assert.equal(submits,1);assert.equal(statusReads,0);
+ }finally{host.dispose();}
+});
+
+test('an ambiguous resubmission is attempted once and a status outage still permits canonical recovery',async()=>{
+ const {options,namespace,store}=f.setup(),item={...f.row(),phase:'submitting'},chain=f.state;
+ let submits=0,offline=false;
+ options.fetcher=async url=>{
+  if(new URL(url).pathname.endsWith('/submit')){submits++;throw Error('Lost response');}
+  if(offline)throw Error('Status unavailable');
+  return Response.json({state:'not-submitted',transactionHash:null});
+ };
+ await store.transact(namespace,()=>({next:[item],result:null}));
+ const host=await createVantaFamilyPrivateSendHost(options);
+ try{
+  await host.reconcile({preparedId:item.id});await host.reconcile({preparedId:item.id});
+  assert.equal(submits,1);
+  offline=true;chain.time=item.q.deadline+100;
+  assert.equal((await host.reconcile({preparedId:item.id})).phase,'expired-unused');
+ }finally{host.dispose();}
+});
+
+test('a stale response for different calldata cannot close an uncertain payment',async()=>{
+ const {options,store,namespace}=f.setup(),item={...f.row(),phase:'submitting'};
+ options.fetcher=async()=>Response.json({state:'quote-stale',transactionHash:null,transactionDigest:f.W(99)});
+ await store.transact(namespace,()=>({next:[item],result:null}));
+ const host=await createVantaFamilyPrivateSendHost(options);
+ try{
+  await assert.rejects(host.reconcile({preparedId:item.id}),/differs from the submitted packet/);
+  const [saved]=await store.read(namespace);
+  assert.equal(saved.recoveryOnly,undefined);assert.equal(saved.quoteStale,undefined);
+ }finally{host.dispose();}
+});

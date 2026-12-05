@@ -6,6 +6,7 @@ export type {FamilyNoteRecipient} from './family-note-delivery.mjs';
 export function encodeVantaFamilyReceivingAddress(recipient:FamilyNoteRecipient):string;
 export function decodeVantaFamilyReceivingAddress(address:string):Readonly<FamilyNoteRecipient>;
 export interface FamilyPrivateSendReview {
+ readonly quoteStale?:boolean;
  readonly memo?:string;
  readonly preparedId:string;readonly phase:'proving'|'prepared'|'submitting'|'included'|'finalized'|'failed-finalized'|'failed'|'expired-unused'|'cancelled';
  readonly transactionHash:string|null;readonly transactionDigest:string|null;readonly recipient:FamilyNoteRecipient;readonly amountAtomic:string;

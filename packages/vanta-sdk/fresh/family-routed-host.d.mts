@@ -9,7 +9,7 @@ export interface FamilyRoutedReview extends Omit<FamilyPrivateSendReview,'recipi
  readonly recipient:string;readonly operation:4|5;readonly transactionTarget:string;readonly publicReceiver:string;readonly minimumOutputAtomic:string;
  readonly maximumDeliveryFeeAtomic:string;readonly destinationChainId?:number;readonly messageId?:string|null;readonly delivery?:Readonly<{phase:'awaiting-delivery'|'delivery-failed'|'delivered-finalized';messageId:string;transactionHash?:string;blockNumber?:number;blockHash?:string;amountAtomic?:string;receiver?:string}>|null;
 }
-export interface FamilyRoutedQuote extends FamilyOperationFeeQuote {readonly privateOutput?:boolean;readonly outputAsset?:string;readonly publicReceiver:string;readonly minimumOutputAtomic:string;readonly maximumDeliveryFeeAtomic:string;readonly gasReserveAtomic:string;}
+export interface FamilyRoutedQuote extends FamilyOperationFeeQuote {readonly amountOutAtomic:string;readonly outputDecimals:number;readonly privateOutput?:boolean;readonly outputAsset?:string;readonly publicReceiver:string;readonly minimumOutputAtomic:string;readonly maximumDeliveryFeeAtomic:string;readonly gasReserveAtomic:string;}
 export interface FamilyRoutedHost {
  readonly context:Readonly<{networkId:string;generationId:string;pool:string;asset:string;assetSymbol:string;assetDecimals:number}>;
  balance():Promise<Readonly<{balanceAtomic:string;pool:string;asset:string;assetDecimals:number}>>;
