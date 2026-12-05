@@ -78,15 +78,18 @@ export async function supportsTimedSwapWithdrawal(provider, scope, pool, block) 
   const [value] = abi.decodeFunctionResult(name, bytes);
   return bytes === abi.encodeFunctionResult(name, [value]) ? value : null;
  };
+ let supported=false;
  try {
   const delay = await read('PUBLIC_WITHDRAWAL_DELAY', []);
   const unusedCredit = await read('publicWithdrawalAvailableAt', ['0x' + '00'.repeat(32)]);
-  if ((await provider.getBlock(block.number))?.hash !== block.hash) throw Error('Swap recovery block changed. Retry the quote.');
-  return delay === 86400n && unusedCredit === 0n;
+  supported = delay === 86400n && unusedCredit === 0n;
  } catch (error) {
-  if (error.code === 'CALL_EXCEPTION' && error.data === '0x') return false;
-  throw error;
+  // Chikyu readers return either empty revert bytes or an explicit RPC revert without data.
+  if (error.code !== 'CALL_EXCEPTION' || !(error.data === '0x' ||
+      (error.data == null && error.info?.error?.code === 3 && error.info.error.message === 'execution reverted'))) throw error;
  }
+ if ((await provider.getBlock(block.number))?.hash !== block.hash) throw Error('Swap recovery block changed. Retry the quote.');
+ return supported;
 }
 export function inspectPrivateSwapOutputClaim(scope,calldata,credit){
  const call=privateSwapOutputAbi.parseTransaction({data:calldata});

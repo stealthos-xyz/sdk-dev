@@ -238,7 +238,7 @@
   },
   "type": "module",
   "types": "./api/wallet.d.mts",
-  "version": "0.4.73",
+  "version": "0.4.74",
   "bin": {
     "vanta-setup-workers": "./bin/setup-workers.mjs"
   },

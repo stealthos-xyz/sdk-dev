@@ -34,6 +34,16 @@ test('new private swaps require an authenticated gateway with both 24-hour recov
  results.publicWithdrawalAvailableAt=null;
  assert.equal(await check(),false);
  results.publicWithdrawalAvailableAt=0n;
+ const originalCall=provider.call;
+ const rpcRevert={code:'CALL_EXCEPTION',data:null,info:{error:{code:3,message:'execution reverted'}}};
+ provider.call=async tx=>{
+  if(privateSwapOutputAbi.parseTransaction(tx).name==='PUBLIC_WITHDRAWAL_DELAY')throw rpcRevert;
+  return originalCall(tx);
+ };
+ assert.equal(await check(),false);
+ rpcRevert.info.error.code=-32005;
+ await assert.rejects(check,e=>e===rpcRevert);
+ provider.call=originalCall;
  provider.getBlock=async()=>({...block,hash:id('reorg')});
  await assert.rejects(check,/block changed/);
  provider.getCode=async()=>'0x99';
