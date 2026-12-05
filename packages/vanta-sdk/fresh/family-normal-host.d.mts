@@ -26,7 +26,7 @@ export interface FamilyPrivateSendHost {
  execute(input:{preparedId:string;batch?:boolean}):Promise<FamilyPrivateSendReview>;
  reconcile(input:{preparedId:string;transactionHash?:string;batch?:boolean}):Promise<FamilyPrivateSendReview>;
  cancel(input:{preparedId:string}):Promise<FamilyPrivateSendReview>;
- list():Promise<readonly FamilyPrivateSendReview[]>;
+ list(options?:{cached?:boolean}):Promise<readonly FamilyPrivateSendReview[]>;
  dispose():void;
 }
 /** Instantiate inside a trusted local wallet worker. Private openings never

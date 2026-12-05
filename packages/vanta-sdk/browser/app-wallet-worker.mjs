@@ -428,6 +428,8 @@ function normalBatchActivity(row) {
     amountAtomic: row.amountAtomic,
     totalDebitAtomic: row.totalDebitAtomic,
     status: {
+      phase: row.phase,
+      ...row.quoteStale ? { quoteStale: true } : {},
       authorized: ["included", "finalized"].includes(row.phase),
       authorizationFailed: ["failed-finalized", "expired-unused"].includes(row.phase),
       finalized: row.phase === "finalized",
@@ -1205,20 +1207,22 @@ async function invoke(command, payload, history) {
         const historyHost = history ? await history.enhanced() : enhanced;
         const [enhancedRows, withdrawalRows, batchRows] = await Promise.all([
           cached ? historyHost.host.listSaved() : historyHost.host.list(),
-          publicWithdrawal2.list(),
+          publicWithdrawal2.list({ cached }),
           cached ? historyHost.publicBatch.listSaved() : historyHost.publicBatch.list()
         ]);
         return [
           ...enhancedRows.map((row) => ({ ...row, enhanced: true })),
           ...batchRows.map((row) => ({ ...row, enhanced: false, batch: true })),
-          ...withdrawalRows.filter((row) => !["proving", "prepared", "failed", "cancelled", "expired-unused"].includes(row.phase)).map((row) => row.batch ? normalBatchActivity(row) : {
+          ...withdrawalRows.filter((row) => !["proving", "prepared", "failed", "cancelled"].includes(row.phase)).map((row) => row.batch ? normalBatchActivity(row) : {
             transactionId: row.preparedId,
             enhanced: false,
             amountAtomic: row.amountAtomic,
             totalDebitAtomic: row.totalDebitAtomic,
             status: {
+              phase: row.phase,
+              ...row.quoteStale ? { quoteStale: true } : {},
               authorized: ["included", "finalized"].includes(row.phase),
-              authorizationFailed: row.phase === "failed-finalized",
+              authorizationFailed: ["failed-finalized", "expired-unused"].includes(row.phase),
               finalized: row.phase === "finalized",
               transactionHash: row.transactionHash
             }

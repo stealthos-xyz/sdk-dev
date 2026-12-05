@@ -31,7 +31,7 @@ function normalBatchActivity(row:FamilyPrivateSendReview){
   if(!row.batch)fail();
   return {transactionId:row.preparedId,enhanced:false as const,batch:true as const,
     recipientCount:row.recipientCount,payments:row.payments,amountAtomic:row.amountAtomic,totalDebitAtomic:row.totalDebitAtomic,
-    status:{authorized:['included','finalized'].includes(row.phase),authorizationFailed:['failed-finalized','expired-unused'].includes(row.phase),
+    status:{phase:row.phase,...(row.quoteStale?{quoteStale:true}:{}),authorized:['included','finalized'].includes(row.phase),authorizationFailed:['failed-finalized','expired-unused'].includes(row.phase),
       finalized:row.phase==='finalized',transactionHash:row.transactionHash}};
 }
 let port: MessagePort | null = null, serial = 0, epoch = 0, busy = false, started = false;
@@ -485,13 +485,13 @@ async function invoke(command: FamilyCommand, payload: Record<string, unknown>, 
         const historyHost=history ? await history.enhanced() : enhanced!;
         const [enhancedRows,withdrawalRows,batchRows]=await Promise.all([
           cached?historyHost.host.listSaved():historyHost.host.list(),
-          publicWithdrawal.list(),
+          publicWithdrawal.list({cached}),
           cached?historyHost.publicBatch.listSaved():historyHost.publicBatch.list()
         ]);
         return [...enhancedRows.map(row=>({...row,enhanced:true})),...batchRows.map(row=>({...row,enhanced:false,batch:true})),
-          ...withdrawalRows.filter(row=>!['proving','prepared','failed','cancelled','expired-unused'].includes(row.phase)).map(row=>row.batch?normalBatchActivity(row):
+          ...withdrawalRows.filter(row=>!['proving','prepared','failed','cancelled'].includes(row.phase)).map(row=>row.batch?normalBatchActivity(row):
             ({transactionId:row.preparedId,enhanced:false,amountAtomic:row.amountAtomic,totalDebitAtomic:row.totalDebitAtomic,
-              status:{authorized:['included','finalized'].includes(row.phase),authorizationFailed:row.phase==='failed-finalized',
+              status:{phase:row.phase,...(row.quoteStale?{quoteStale:true}:{}),authorized:['included','finalized'].includes(row.phase),authorizationFailed:['failed-finalized','expired-unused'].includes(row.phase),
                 finalized:row.phase==='finalized',transactionHash:row.transactionHash}}))];
       }
       if(Object.keys(payload).sort().join()!=='enhanced,transactionId'||typeof payload.transactionId!=='string'||typeof payload.enhanced!=='boolean')fail();

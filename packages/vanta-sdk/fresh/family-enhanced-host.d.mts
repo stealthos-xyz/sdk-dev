@@ -51,6 +51,8 @@ export interface FamilyPublicBatchQuote {
  readonly payments:readonly Readonly<VantaPublicBatchPayment&{grossAmountAtomic:string}>[];
 }
 export interface VantaPublicBatchStatus {
+  readonly phase?:import('./family-normal-host.mjs').FamilyPrivateSendReview['phase'];
+  readonly quoteStale?:boolean;
   readonly authorized: boolean;
   readonly authorizationFailed: boolean;
   readonly finalized: boolean;
