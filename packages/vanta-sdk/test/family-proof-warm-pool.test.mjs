@@ -27,15 +27,23 @@ test('different signed profile never consumes incompatible warm workers',async()
  await a.warm();const other=b();assert.equal(f.created(),5);assert.equal(f.terminated(),4);
  other.terminate();p.clear();assert.equal(f.terminated(),5);
 });
-test('taking a pending warm worker cancels further idle allocations and abort clears idle workers',async()=>{
+test('taking a pending warm worker cancels further idle allocations and aborted warm requests do nothing',async()=>{
  const p=createFamilyProofWarmPool(),f=fixture(),c=new AbortController();
  let finish;const pending=new Promise(r=>{finish=r;});
- const a=p.factory('8',()=>{const w=f.create();return {...w,whenReady:()=>pending};},c.signal);
- const warm=a.warm(),lease=a();finish();assert.equal(await warm,false);assert.equal(f.created(),1);
- lease.terminate();c.abort();assert.equal(await a.warm(),false);assert.throws(()=>a());p.clear();
+ const a=p.factory('8',()=>{const w=f.create();return {...w,whenReady:()=>pending};});
+ const warm=a.warm(c.signal),lease=a();finish();assert.equal(await warm,false);assert.equal(f.created(),1);
+ lease.terminate();c.abort();assert.equal(await a.warm(c.signal),false);p.clear();
 });
 test('failed public bootstrap is discarded, not returned as a ready worker',async()=>{
  const p=createFamilyProofWarmPool(),f=fixture();
  const a=p.factory('8',()=>({...f.create(),whenReady:()=>Promise.reject(Error('fixture'))}));
  await assert.rejects(a.warm(),/fixture/);assert.equal(f.terminated(),1);p.clear();
+});
+
+test('aborted in-flight warmup terminates public-only idle workers',async()=>{
+ const p=createFamilyProofWarmPool(),f=fixture(),c=new AbortController();
+ let finish;const pending=new Promise(r=>{finish=r;});
+ const a=p.factory('8',()=>({...f.create(),whenReady:()=>pending}));
+ const warm=a.warm(c.signal);c.abort();finish();
+ assert.equal(await warm,false);assert.equal(f.terminated(),1);
 });

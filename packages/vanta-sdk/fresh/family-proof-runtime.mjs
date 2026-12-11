@@ -132,13 +132,13 @@ export async function createVantaFamilyProofRuntime({provider,artifactBaseUrl,fe
       if(disposed)throw Error("Family proof runtime is closed.");signal?.throwIfAborted();
       const reader=createVantaFamilyProofArtifactReader({artifactBaseUrl,fetcher,signal});
       const runtime=await loadRuntime(inventory.profiles.combined,0,reader,signal);
-      await runtime.createShardWorker.warm();
+      await runtime.createShardWorker.warm(signal);
     },
     async warmEnhancedRuntime(){
       if(disposed)throw Error("Family proof runtime is closed.");signal?.throwIfAborted();
       const reader=createVantaFamilyProofArtifactReader({artifactBaseUrl,fetcher,signal});
       const runtime=await loadRuntime(inventory.profiles.enhanced,0,reader,signal);
-      await runtime.createShardWorker.warm();
+      await runtime.createShardWorker.warm(signal);
     },
     engine:"STREAM_BOUND4",workerCount:4,
     buildVantaKzgPolicyLookup:(corpus,stateJson)=>session(undefined,async sessionSignal=>{

@@ -84,3 +84,10 @@ test('wallet artifact warmup includes both proof widths and deduplicates shared 
  const i={profiles:{combined:{runtime:p.runtime,queries:{}},normal8:p,normal32:{...p,m2Key:mk(8)}},partnerPolicyKzg:{},funding:{publicCache:{runtime:{}}}};
  const pins=walletWarmupPins(i);assert.ok(pins.some(x=>x.path==='8'));assert.equal(pins.filter(x=>x.path==='6').length,1);
 });
+
+test('wallet startup includes payout aggregation material for routed operations',()=>{
+ const mk=n=>({path:String(n),bytes:n,sha256:String(n).padStart(64,'0')}),r={glue:mk(1),wasm:mk(2)};
+ const inventory={profiles:{combined:{runtime:r,queries:{}},normal8:{runtime:r,m2Key:mk(3)},normal32:{runtime:r,m2Key:mk(4)},aggregate:{runtime:r,queries:{H:mk(5)},matrix:mk(6),fixedKey:mk(7),keyManifest:mk(8)}},partnerPolicyKzg:{},funding:{publicCache:{runtime:{}}}};
+ const pins=walletWarmupPins(inventory);for(const n of [5,6,7,8])assert.ok(pins.some(p=>p.path===String(n)));
+ assert.equal(pins.filter(p=>p.path==='2').length,1);
+});

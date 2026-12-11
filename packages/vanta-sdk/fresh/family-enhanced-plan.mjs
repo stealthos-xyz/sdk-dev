@@ -262,6 +262,7 @@ export async function proveEnhancedPrivatePlan({ wallet, funding, components, fe
     return components.proveAuthorization({ authorization: prepared, onLocalProof });
   }
   async function fund() {
+    void funding.warmWorkers?.({width:plan.header.width}).catch(()=>{});
     const rows = [...await dummyPrefix(), ...inventory.publicCommitments
       .filter(row => row.epoch === plan.selected.source.epoch && row.row < plan.selected.source.rows).map(row => row.commitment)];
     if (rows.length !== plan.selected.source.rows) fail();
@@ -278,6 +279,7 @@ export async function proveEnhancedPrivatePlan({ wallet, funding, components, fe
   if (!isBatch) return { ...common, ...await runEnhancedProofJobs({ sign, schedule, prepareFee, proveFee, fund, assertAuthority }) };
   const signature = await sign();
   const feeProof = await proveFee(await prepareFee());
+  void funding.warmWorkers?.({width:8}).catch(()=>{});
   const aggregate = await funding.provePublicTotal({ walletWitness: plan.aggregateWitness,
     expectedPublicSignals: [plan.header.authorizationDigest, field(1), field(plan.review.netPayoutAtomic), plan.header.amountHash,
       ...Array(7).fill(field(0, true)), plan.domain.familyTag, field(plan.domain.chainId)] });

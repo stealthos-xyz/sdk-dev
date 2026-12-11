@@ -16,7 +16,7 @@ export function walletWarmupPins(inventory){
  const a=inventory.profiles.aggregate;
  const pins=[...depositWarmupPins(inventory),...normal('normal8'),
   c.corpus,c.metadata,c.runtime.glue,c.runtime.wasm,c.runtime.build,
-  ...(a?[a.runtime.glue,a.runtime.wasm,a.keyManifest,a.matrixManifest,a.fixedKey,a.matrix,...Object.values(a.queries)]:[]),
+  ...(a?[a.runtime.glue,a.runtime.wasm,a.keyManifest,a.matrixManifest,a.fixedKey,a.matrix,...Object.values(a.queries??{})]:[]),
   ...normal('normal32')];
  return [...new Map(pins.filter(Boolean).map(p=>[p.sha256+':'+p.bytes,p])).values()];
 }

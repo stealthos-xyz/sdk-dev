@@ -44,8 +44,8 @@ export async function loadFamilyProofModule(glue, bytes) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-export function createFamilyProofWorkerFactory(release,glue,wasm,signal) {
+export function createFamilyProofWorkerFactory(release,glue,wasm) {
   assertFamilyProofEnvironment();
   const key=[release.glueSha256,release.wasmSha256,release.profileName].join(":");
-  return warmPool.factory(key,createVantaBrowserBound4WorkerFactory(release,{glue,wasm}),signal);
+  return warmPool.factory(key,createVantaBrowserBound4WorkerFactory(release,{glue,wasm}));
 }

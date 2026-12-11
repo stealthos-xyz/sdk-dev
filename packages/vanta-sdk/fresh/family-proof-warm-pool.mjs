@@ -12,10 +12,10 @@ export function createFamilyProofWarmPool(){
   try{await Promise.race([worker.whenReady(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Public proof worker warmup timed out')),BOOT_TIMEOUT_MS);})]);}
   finally{clearTimeout(timer);}
  };
- return Object.freeze({clear,factory(key,create,signal){
+ return Object.freeze({clear,factory(key,create){
   if(typeof key!=='string'||!key||typeof create!=='function')throw Error('Invalid proof warmup factory');
   const take=()=>{
-   signal?.throwIfAborted();stopWarm();prune();
+   stopWarm();prune();
    if(idle.some(item=>item.key!==key))clear();
    // Actual proving owns its four distinct workers. Warmup never runs while a
    // lease exists. A mismatched pin cannot acquire a cached worker.
@@ -28,12 +28,14 @@ export function createFamilyProofWarmPool(){
     terminate(){if(closed)return;closed=true;try{worker.terminate();}finally{leased--;}}
    });
   };
-  take.warm=()=>{
+  take.warm=signal=>{
    if(signal?.aborted||leased)return Promise.resolve(false);
    prune();
    if(task?.key===key)return task.pending;
    if(task||idle.some(item=>item.key!==key))clear();
    const selected={key,revision,pending:null};
+   const abort=()=>{if(task===selected)clear();};
+   signal?.addEventListener('abort',abort,{once:true});
    // Sequential bootstrap avoids four simultaneous WASM allocation spikes.
    selected.pending=(async()=>{
     while(selected.revision===revision&&!signal?.aborted&&!leased&&idle.length<CAPACITY){
@@ -47,7 +49,7 @@ export function createFamilyProofWarmPool(){
      }
     }
     return selected.revision===revision&&!signal?.aborted&&!leased&&idle.length===CAPACITY;
-   })().finally(()=>{if(task===selected)task=null;});
+   })().finally(()=>{signal?.removeEventListener('abort',abort);if(task===selected)task=null;});
    task=selected;
    return selected.pending;
   };
