@@ -1,6 +1,11 @@
 /** Browser half of the private proof-platform import. The public wallet
  * factory still owns the release, resource pins and operation selection. */
 import { createVantaBrowserBound4WorkerFactory } from "./family-proof-driver.mjs";
+import {createFamilyProofWarmPool} from "./family-proof-warm-pool.mjs";
+
+// One bounded pool per dedicated wallet worker, shared by all operation hosts.
+const warmPool=createFamilyProofWarmPool();
+export const clearFamilyProofWarmup=()=>warmPool.clear();
 
 import { createPinnedBindings } from "./family-binding-factories.mjs";
 
@@ -39,7 +44,8 @@ export async function loadFamilyProofModule(glue, bytes) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-export function createFamilyProofWorkerFactory(release,glue,wasm) {
+export function createFamilyProofWorkerFactory(release,glue,wasm,signal) {
   assertFamilyProofEnvironment();
-  return createVantaBrowserBound4WorkerFactory(release,{glue,wasm});
+  const key=[release.glueSha256,release.wasmSha256,release.profileName].join(":");
+  return warmPool.factory(key,createVantaBrowserBound4WorkerFactory(release,{glue,wasm}),signal);
 }

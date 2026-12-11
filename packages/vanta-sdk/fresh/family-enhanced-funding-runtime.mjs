@@ -68,6 +68,7 @@ export async function createVantaEnhancedFundingRuntime({ artifactBaseUrl, fetch
   }
   const result = Object.freeze({ resources, engine: "STREAM_BOUND4", workerCount: 4, candidateOnly: true, safeForFunds: false,
     async warm({width=8}={}) { live(); await Promise.all([normal(width),cache()]); live(); },
+    async warmWorkers({width=8}={}) { live(); const runtime=await normal(width);live();await runtime.createShardWorker.warm(); },
     async noteEngine() {
       const { wasm, profile } = await normal(8);
       return Object.freeze({ glueSha256: profile.runtime.glue.sha256, wasmSha256: profile.runtime.wasm.sha256,

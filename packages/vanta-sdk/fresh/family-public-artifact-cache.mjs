@@ -12,8 +12,12 @@ export function depositWarmupPins(inventory){
 }
 export function walletWarmupPins(inventory){
  const c=inventory.funding.publicCache;
- const pins=[...depositWarmupPins(inventory),...['normal8','normal32'].flatMap(name=>{const p=inventory.profiles[name];return p?[p.runtime.glue,p.runtime.wasm,p.m2Manifest,p.matrixManifest,p.publicMaterial,p.m2Key,p.matrix]:[];}),
-  c.corpus,c.metadata,c.runtime.glue,c.runtime.wasm,c.runtime.build];
+ const normal=name=>{const p=inventory.profiles[name];return p?[p.runtime.glue,p.runtime.wasm,p.m2Manifest,p.matrixManifest,p.publicMaterial,p.m2Key,p.matrix]:[];};
+ const a=inventory.profiles.aggregate;
+ const pins=[...depositWarmupPins(inventory),...normal('normal8'),
+  c.corpus,c.metadata,c.runtime.glue,c.runtime.wasm,c.runtime.build,
+  ...(a?[a.runtime.glue,a.runtime.wasm,a.keyManifest,a.matrixManifest,a.fixedKey,a.matrix,...Object.values(a.queries)]:[]),
+  ...normal('normal32')];
  return [...new Map(pins.filter(Boolean).map(p=>[p.sha256+':'+p.bytes,p])).values()];
 }
 export function enhancedWarmupPins(inventory){
@@ -77,10 +81,10 @@ export function createFamilyPublicArtifactCache({baseUrl,pins,enhancedPins=[],fe
   return response(await bytes(url,pin,init),pin);
  };
  const warm=async urls=>{for(const url of urls)await bytes(url,allowed.get(url));};
- let warmingEnhanced;
+ let warmingStartup,warmingEnhanced;
  return Object.freeze({
   fetch:cachedFetch,
-  warm:()=>warm(startupUrls),
+  warm(){warmingStartup??=warm(startupUrls).finally(()=>{warmingStartup=undefined;});return warmingStartup;},
   // Quotes with edited inputs share the same immutable proof files. Keep one
   // background download at a time and let proving reuse any in-flight read.
   warmEnhanced(){

@@ -21,6 +21,10 @@ type BrowserWorker=Readonly<{
   addEventListener(type:"message"|"error",cb:EventCallback):void;
   terminate():void;
 }>;
+export type VantaBootstrappedShardWorker=VantaBound4ShardWorker & {
+  whenReady():Promise<void>;
+  isUsable():boolean;
+};
 type WorkerConstructor=new(url:URL,options:{type:"module"})=>BrowserWorker;
 type Runtime=Readonly<{
   Worker?:WorkerConstructor;
@@ -30,7 +34,7 @@ type Runtime=Readonly<{
 export function createVantaBrowserBound4WorkerFactory(
   release:VantaBrowserBound4Release,
   artifacts?:Readonly<{glue:Uint8Array;wasm:Uint8Array}>,
-):()=>VantaBound4ShardWorker {
+):()=>VantaBootstrappedShardWorker {
   const runtime=globalThis as unknown as Runtime;
   if(release?.researchOnly!==true||
       (release.profileName!=="8x5"&&release.profileName!=="32x5")||
@@ -65,11 +69,16 @@ export function createVantaBrowserBound4WorkerFactory(
       type:"module",
     });
     let ready=false,stopped=false;
+    let resolveReady!:()=>void,rejectReady!:(error:Error)=>void;
+    const readyPromise=new Promise<void>((resolve,reject)=>{resolveReady=resolve;rejectReady=reject;});
+    // Cold callers may never observe readiness; errors still reach the shard.
+    void readyPromise.catch(()=>{});
     const queue:{message:unknown;transfer?:ArrayBuffer[]}[]=[];
     const listeners={message:new Set<EventCallback>(),error:new Set<EventCallback>()};
     const fail=(message="Vanta pinned BOUND4 worker failed")=>{
       if(stopped)return;
       stopped=true;queue.length=0;
+      rejectReady(Error(message));
       for(const cb of listeners.error)cb({error:Error(message)});
       worker.terminate();
     };
@@ -79,7 +88,7 @@ export function createVantaBrowserBound4WorkerFactory(
       if(data?.type==="vanta-bound4-fatal"){fail(data.reason==="memory"?"Vanta worker memory exhausted":"Vanta worker bootstrap failed");return;}
       if(data?.type==="vanta-bound4-ready"){
         if(ready||data.profileName!==release.profileName){fail();return;}
-        ready=true;
+        ready=true;resolveReady();
         for(const item of queue)worker.postMessage(item.message,item.transfer);
         queue.length=0;
         return;
@@ -92,6 +101,8 @@ export function createVantaBrowserBound4WorkerFactory(
       worker.postMessage({...config,glueBytes,wasmBytes},[glueBytes.buffer as ArrayBuffer,wasmBytes.buffer as ArrayBuffer]);
     }else worker.postMessage(config);
     return Object.freeze({
+      whenReady(){return readyPromise;},
+      isUsable(){return !stopped;},
       postMessage(message:unknown,transfer?:ArrayBuffer[]){
         if(stopped)throw Error("Vanta BOUND4 worker terminated");
         if(ready)worker.postMessage(message,transfer);
@@ -107,7 +118,8 @@ export function createVantaBrowserBound4WorkerFactory(
         listeners[type].delete(callback);
       },
       terminate(){
-        if(stopped)return;stopped=true;queue.length=0;worker.terminate();
+        if(stopped)return;stopped=true;queue.length=0;
+        rejectReady(Error("Vanta BOUND4 worker terminated"));worker.terminate();
       },
     });
   };

@@ -14,7 +14,7 @@ export async function initializeFamilyProofModule({ reader, runtime, profileName
     signal?.throwIfAborted();
     if (glue.length < 1000 || glue.length > 500000 || bytes.length < 100000 || bytes.length > 20000000)
       throw Error("Family proof module exceeds its fixed bounds.");
-    const createShardWorker = createFamilyProofWorkerFactory(release, glue, bytes);
+    const createShardWorker = createFamilyProofWorkerFactory(release, glue, bytes, signal);
     const wasm = await loadFamilyProofModule(glue, bytes);
     signal?.throwIfAborted();
     if (typeof wasm.VantaOfflineMatrixProver !== "function" || typeof wasm.VantaM2MsmShard?.totalWindows !== "function" ||

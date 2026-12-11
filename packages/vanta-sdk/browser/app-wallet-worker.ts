@@ -1,5 +1,6 @@
 import {quoteFamilyNetRoute} from '../fresh/family-route-review.mjs';
 import {createFamilyBalanceCache} from '../fresh/family-balance-cache.mjs';
+import {clearFamilyProofWarmup} from '../fresh/family-proof-platform.mjs';
 import {createFamilyPublicArtifactCache,walletWarmupPins,depositWarmupPins,enhancedWarmupPins} from '../fresh/family-public-artifact-cache.mjs';
 import {DEPOSIT_INSUFFICIENT_FUNDS,DEPOSIT_SUBMISSION_REJECTED,depositFailure,publicDepositFailure,readDepositFailure} from '../fresh/family-deposit-errors.mjs';
 /// <reference lib="webworker" />
@@ -59,7 +60,7 @@ function secret(kind: string, value?: unknown): Promise<unknown> {
     const id = ++serial; uiPending.set(id, {accept, reject}); port!.postMessage({id, kind, value});
   });
 }
-function disposeAssetHosts(){assetRevision++;enhanced?.dispose();enhanced=undefined;deposit?.dispose();deposit=undefined;publicWithdrawal?.dispose();publicWithdrawal=undefined;publicWithdrawalPending=undefined;withdrawalQuotes.clear();privateSend?.dispose();privateSend=undefined;disposeRoutes();}
+function disposeAssetHosts(){assetRevision++;clearFamilyProofWarmup();enhanced?.dispose();enhanced=undefined;deposit?.dispose();deposit=undefined;publicWithdrawal?.dispose();publicWithdrawal=undefined;publicWithdrawalPending=undefined;withdrawalQuotes.clear();privateSend?.dispose();privateSend=undefined;disposeRoutes();}
 function dispose() {
   epoch++; controller.abort(); balanceCache=undefined; disposeAssetHosts();wallet?.lock(); store?.close(); backend?.close();
   for (const value of uiPending.values()) value.reject(Error("Wallet is locked.")); uiPending.clear();
@@ -323,7 +324,14 @@ async function invoke(command: FamilyCommand, payload: Record<string, unknown>, 
       // by deposits; a pending assessment never prevents wallet creation.
       void deposit.warmWalletClearance().catch(()=>{});
       // Public downloads run after setup, without delaying wallet home.
-      setTimeout(()=>{if(selectedRevision!==assetRevision)return;void publicArtifacts?.warm().catch(()=>{});void deposit?.warmProofRuntime().catch(()=>{});void withdrawalHost().then(host=>host.warmProofRuntime()).catch(()=>{});},0);
+      setTimeout(()=>{
+        if(selectedRevision!==assetRevision||controller.signal.aborted)return;
+        // The common fee/8x5/aggregate WASM shares four public-only shards.
+        // Do not create an extra proof host for each tab.
+        void deposit?.warmProofRuntime().catch(()=>{});
+        void withdrawalHost().then(host=>host.warmProofRuntime()).catch(()=>{});
+        void publicArtifacts?.warm().then(()=>{if(selectedRevision===assetRevision&&!controller.signal.aborted)return publicArtifacts?.warmEnhanced();}).catch(()=>{});
+      },0);
       return {identity: {masterPublicKey: identity.masterPublicKey.toString(), viewingPublicKey: hexlify(identity.viewingPublicKey)},
         context: enhanced.host.context, availability: enhanced.host.getAvailability(), cachedBalance};
     } catch (error) {
@@ -536,6 +544,11 @@ scope.addEventListener("message", async ({data, ports}) => {
       data.kind === "invoke" && data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
         ? await invokeScoped(data.command, data.payload) : fail();
     live(revision); scope.postMessage({kind: "result", id: data.id, result});
+    if (/^(prepare|authorize|execute)/u.test(data.command??'')) {
+      const selectedRevision=assetRevision;
+      setTimeout(()=>{if(!busy&&!controller.signal.aborted&&revision===epoch&&selectedRevision===assetRevision)
+        void deposit?.warmProofRuntime().catch(()=>{});},0);
+    }
     if (data.command === "quoteWithdrawal" && data.payload?.enhanced === true) {
       setTimeout(() => {
         if (!controller.signal.aborted && revision === epoch) void publicArtifacts?.warmEnhanced().catch(()=>{});

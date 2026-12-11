@@ -170,6 +170,7 @@
     "fresh/family-proof-driver.mjs",
     "fresh/family-proof-module.mjs",
     "fresh/family-proof-platform.mjs",
+    "fresh/family-proof-warm-pool.mjs",
     "fresh/family-proof-resources.d.mts",
     "fresh/family-proof-resources.mjs",
     "fresh/family-proof-runtime.d.mts",

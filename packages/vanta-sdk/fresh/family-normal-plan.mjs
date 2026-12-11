@@ -105,13 +105,17 @@ async function proveNormalPlan({wallet,funding,proofRuntime,registry,plan,invent
   protocolCollectorCommitment:await H(p.routes[0].masterPublicKey,p.routes[0].collectorSalt),relayerCollectorCommitment:await H(p.routes[2].masterPublicKey,p.routes[2].collectorSalt),
   protocolBps:plan.protocolBps,policyContext:m.policyContext});
  assertAuthority();signal?.throwIfAborted();const combined=await proofStep('fee proof',()=>proofRuntime.prove({relation:'combined-fee-partner',width:q.width,request:{walletWitness,expectedPublicSignals:expected},signal}));
+ // Prepare the spending shards while authenticated note openings are assembled.
+ // A warmup failure never changes the verified proof path.
+ void funding.warmWorkers?.({width:q.width}).catch(()=>{});
  const dummies=await Promise.all(Array.from({length:32},(_,i)=>H(0x564c4b5044554d59n,i+1))),
   rows=[...dummies.map(F),...inventory.publicCommitments.filter(n=>n.epoch===q.sourceEpoch&&n.row<plan.selected.source.rows).map(n=>n.commitment)],
   queryRows=[...plan.selected.notes.map(n=>n.row),...Array.from({length:q.width-plan.selected.notes.length},(_,i)=>i+plan.selected.notes.length)];
  if(rows.length!==plan.selected.source.rows||queryRows.some((row,i)=>BigInt(rows[row])!==BigInt(preview.action.input_commitments[i])))fail();
  const cache=await proofStep('note openings',()=>funding.publicCache({snapshot:plan.selected.source,rows,queryRows})),bundle=await proofStep('spending proof',()=>funding.prove({width:q.width,walletWitness:preview.walletWitness,
-  hashBinding:witness.hashBinding,authenticatedWalletCache:cache,expectedPublicStatement:preview.action.public_statement,expectedCheckpointRef:plan.selected.source.checkpoint,expectedSourceEpoch:q.sourceEpoch})),
-  rowKeys=await funding.rowKeys(Number(p.targetRows));
+  hashBinding:witness.hashBinding,authenticatedWalletCache:cache,expectedPublicStatement:preview.action.public_statement,expectedCheckpointRef:plan.selected.source.checkpoint,expectedSourceEpoch:q.sourceEpoch}));
+ if(routed)void funding.warmWorkers?.({width:8}).catch(()=>{});
+ const rowKeys=await funding.rowKeys(Number(p.targetRows));
  assertAuthority();signal?.throwIfAborted();
  const aggregate=routed?await proofStep('payout proof',()=>funding.provePublicTotal({walletWitness:{schema:'vanta-v8-aggregate-payout-witness-v1',chain_id:domain.chainId,
   batch_digest_field:familyNormalBatchField(q),salted_amount_hash:q.saltedAmountHash,public_payout_units:q.payout,private_amount_salt:plan.amountSalt},
