@@ -1,3 +1,4 @@
+import {reportFamilyOperationStage as report} from './family-operation-stage.mjs';
 /** Wallet-local KZG private-send plan. Openings and hidden amounts never enter
  * the fee-signer request; only the final public quote is sent for signing. */
 import {ZeroAddress,keccak256,getAddress} from 'ethers';
@@ -88,7 +89,7 @@ async function normalWalletWitness({wallet,plan,digest=plan.digest}){
 export const proveFamilyWithdrawalPlan=input=>{if(input.plan.q.mode!==0)fail();return proveNormalPlan(input);};
 export const proveFamilyPrivateSendPlan=input=>{if(input.plan.q.mode!==1)fail();return proveNormalPlan(input);};
 export const proveFamilyRoutedPlan=input=>{if(![4,5].includes(input.plan.q.mode))fail();return proveNormalPlan(input);};
-async function proveNormalPlan({wallet,funding,proofRuntime,registry,plan,inventory,signature,assertAuthority,signal}){
+async function proveNormalPlan({wallet,funding,proofRuntime,registry,plan,inventory,signature,assertAuthority,signal,onProgress}){
  const {q,domain,membership:m,prequote:p}=plan,routed=[4,5].includes(q.mode),witness=await normalWalletWitness({wallet,plan}),preview=await funding.preview({width:q.width,...witness});
  if(!same(preview.action.nullifiers,plan.preview.nullifiers)||!same(preview.action.output_commitments,plan.preview.output_commitments))fail();
  const fee={schema:q.mode===1?'vanta-v8-unified-private-fee-witness-v2':'vanta-v8-unified-private-fee-witness-v1',chain_id:domain.chainId,pool:domain.pool,asset:domain.asset,fee_policy_hash:q.feePolicyHash,
@@ -104,19 +105,23 @@ async function proveNormalPlan({wallet,funding,proofRuntime,registry,plan,invent
  const walletWitness=registry.bindCombinedWitness({membership:m,fee,partner}),expected=(routed?familyRoutedFeeSignals:familyNormalFeeSignals)({domain,q,outputs:plan.outputs.map(n=>n.commitment),
   protocolCollectorCommitment:await H(p.routes[0].masterPublicKey,p.routes[0].collectorSalt),relayerCollectorCommitment:await H(p.routes[2].masterPublicKey,p.routes[2].collectorSalt),
   protocolBps:plan.protocolBps,policyContext:m.policyContext});
- assertAuthority();signal?.throwIfAborted();const combined=await proofStep('fee proof',()=>proofRuntime.prove({relation:'combined-fee-partner',width:q.width,request:{walletWitness,expectedPublicSignals:expected},signal}));
+ assertAuthority();signal?.throwIfAborted();report(onProgress,'generating-fee-proof');const combined=await proofStep('fee proof',()=>proofRuntime.prove({relation:'combined-fee-partner',width:q.width,request:{walletWitness,expectedPublicSignals:expected},signal}));
  // Prepare the spending shards while authenticated note openings are assembled.
  // A warmup failure never changes the verified proof path.
  void funding.warmWorkers?.({width:q.width}).catch(()=>{});
+ report(onProgress,'opening-notes');
  const dummies=await Promise.all(Array.from({length:32},(_,i)=>H(0x564c4b5044554d59n,i+1))),
   rows=[...dummies.map(F),...inventory.publicCommitments.filter(n=>n.epoch===q.sourceEpoch&&n.row<plan.selected.source.rows).map(n=>n.commitment)],
   queryRows=[...plan.selected.notes.map(n=>n.row),...Array.from({length:q.width-plan.selected.notes.length},(_,i)=>i+plan.selected.notes.length)];
  if(rows.length!==plan.selected.source.rows||queryRows.some((row,i)=>BigInt(rows[row])!==BigInt(preview.action.input_commitments[i])))fail();
- const cache=await proofStep('note openings',()=>funding.publicCache({snapshot:plan.selected.source,rows,queryRows})),bundle=await proofStep('spending proof',()=>funding.prove({width:q.width,walletWitness:preview.walletWitness,
+ const cache=await proofStep('note openings',()=>funding.publicCache({snapshot:plan.selected.source,rows,queryRows}));
+ report(onProgress,'generating-spend-proof');
+ const bundle=await proofStep('spending proof',()=>funding.prove({width:q.width,walletWitness:preview.walletWitness,
   hashBinding:witness.hashBinding,authenticatedWalletCache:cache,expectedPublicStatement:preview.action.public_statement,expectedCheckpointRef:plan.selected.source.checkpoint,expectedSourceEpoch:q.sourceEpoch}));
  if(routed)void funding.warmWorkers?.({width:8}).catch(()=>{});
  const rowKeys=await funding.rowKeys(Number(p.targetRows));
  assertAuthority();signal?.throwIfAborted();
+ if(routed)report(onProgress,'generating-payout-proof');
  const aggregate=routed?await proofStep('payout proof',()=>funding.provePublicTotal({walletWitness:{schema:'vanta-v8-aggregate-payout-witness-v1',chain_id:domain.chainId,
   batch_digest_field:familyNormalBatchField(q),salted_amount_hash:q.saltedAmountHash,public_payout_units:q.payout,private_amount_salt:plan.amountSalt},
   expectedPublicSignals:[familyNormalBatchField(q),F(1),F(q.payout),q.saltedAmountHash,...Array(7).fill(F(0,true)),domain.familyTag,F(domain.chainId)]})):undefined;

@@ -1,3 +1,4 @@
+import {reportFamilyOperationStage as report} from './family-operation-stage.mjs';
 import {createSettlementHistory} from './family-settlement-history.mjs';
 import {journalAnchorCurrent,checkPriorSpendEvidence} from './family-journal-anchor.mjs';
 import {readFamilyLogWindow} from './family-rpc.mjs';
@@ -164,6 +165,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    // Witnesses and proofs remain behind prepareReviewed after confirmation.
    live();if(typeof input.amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(input.amountAtomic)||BigInt(input.amountAtomic)>=(1n<<120n))fail('Enter a positive supported total amount.');
    if(operation===1)requireFamilyRecipientForPool(input.recipient,r);
+   report(onProgress,'reviewing-fees');
    const gross=BigInt(input.amountAtomic);
    const batchRecipients=input.payments?.length;
    if(privateScope&&!input.privateOutput)fail('A private swap output is required.');
@@ -212,7 +214,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
    const batch=payments?{recipients:payments.map(row=>row.recipient),amounts:payments.map(row=>row.amountAtomic)}:undefined;
    const recipient=operation===0&&!batch?getAddress(input.recipient).toLowerCase():input.recipient;
    live();if(busy)fail('Another transfer is in progress.');busy=true;let id,reserved=false,saved=false;
-   try{if(operation===1)requireFamilyRecipientForPool(recipient,r);
+   try{report(onProgress,'recovering-notes');if(operation===1)requireFamilyRecipientForPool(recipient,r);
     await requireTimedRecovery(input.privateOutput);
     await enabled();if(typeof amountAtomic!=='string'||!/^[1-9][0-9]{0,36}$/u.test(amountAtomic)||BigInt(amountAtomic)>=(1n<<120n))fail('Enter a positive supported amount.');
     const [,recovered,blocked]=await Promise.all([verifyOperation(),inventory(),fences.blocked()]);const initial=selectFamilyPrivateSendNotes(recovered,blocked,BigInt(expectedReview.totalDebitAtomic)+(operation===1?1n:2n),gas.width);
@@ -220,6 +222,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
     const requestRoute=routed?{operation,receiver:getAddress(input.receiver).toLowerCase(),amount:amountAtomic,
      minimumOutput:input.minimumOutputAtomic,maximumDeliveryFee:input.maximumDeliveryFeeAtomic??'0',...(input.privateOutput?{...input.privateOutput}:{} )}:undefined;
     if(routed&&(!/^[1-9][0-9]{0,36}$/u.test(requestRoute.minimumOutput)||! /^(0|[1-9][0-9]{0,20})$/u.test(requestRoute.maximumDeliveryFee)))fail('Enter valid minimum output and bridge fee limits.');
+    report(onProgress,'authorizing-fees');
     const block=await anchor(),policy=await readVantaFamilyProtocolFees({provider,verificationProvider,pool:d.pool,releaseContext,blockTag:block.number}),
      prequoteBody=selected=>({asset,partnerHandle,sourceEpoch:selected.source.epoch,width:selected.width,payer,gasQuoteToken:gas.token,
       ...(operation===0?{operation:0,...(batch?{batch}:{withdrawal:{recipient,amount:amountAtomic}})}:{}),...(routed?{route:requestRoute}:{})});
@@ -243,6 +246,7 @@ async function createNormalHost({walletController,store,provider,verificationPro
     await verifyNormalFeeRecipients({routes:prequote.routes,amounts:[protocolDue,partnerDue,gasDue],partnerHandle,resources:r,
      resolve:handle=>resolveFamilyDepositRoute({release,resources:r,asset,handle,provider,verificationProvider,relayerUrl,fetcher,signal,anchor:block})});
     live();
+    report(onProgress,'building-witness');
     const plan=await (routed?prepareFamilyRoutedPlan:operation===0?prepareFamilyWithdrawalPlan:prepareFamilyPrivateSendPlan)({wallet,funding,delivery,domain,selected,inventory:recovered,membership,protocolPolicy:policy,prequote,
      recipient:batch?prequote.withdrawal?.recipient:routed?prequote.escrow:recipient,amountAtomic,memo,
      relayerWallet:batch?payout.gateway:routed?transactionTarget:prequote.relayWallet,operation,route:prequote.route,signal});
@@ -254,12 +258,13 @@ async function createNormalHost({walletController,store,provider,verificationPro
     await history.update(list=>{if(list.filter(row=>!terminal(row)&&row.phase!=='failed').length>=256)fail('Private transfer journal is full.');return {next:[...list,safe({schema:'stealthos-family-private-send-v2',id,pool:d.pool,generationId:r.generationId,relayWallet:prequote.relayWallet,prequoteToken:prequote.token,
      authenticatedFeeRoutes:true,phase:'proving',q:plan.q,review:plan.review,...(batch?{batch}:{}),...(routed?{route:plan.route}:{}),...(input.privateOutput?{privateOutput:input.privateOutput}:{}),...(destinationAnchor?{destinationAnchor}:{}),nullifiers,anchorBlock:block.number})],result:undefined};});saved=true;
     await fences.reserve({id,nullifiers});reserved=true;
+    report(onProgress,'authorizing-fees');
     const signed=await post('quote',{prequoteToken:prequote.token,quote:plan.q}),signer=(await both('feeSigner',[],block))[0];
     if(signed.digest!==plan.digest||recoverAddress(plan.digest,signed.signature).toLowerCase()!==signer.toLowerCase())fail('Fee signature differs from the deployed pool signer.');
     const canonical=(await both('normalQuoteDigest',[plan.q],block))[0];if(canonical!==plan.digest)fail('Fee quote digest differs from the pool.');
-    const poolCalldata=await (routed?proveFamilyRoutedPlan:operation===0?proveFamilyWithdrawalPlan:proveFamilyPrivateSendPlan)({wallet,funding,proofRuntime:proofs,registry,plan,inventory:recovered,signature:signed.signature,assertAuthority:live,signal}),
+    const poolCalldata=await (routed?proveFamilyRoutedPlan:operation===0?proveFamilyWithdrawalPlan:proveFamilyPrivateSendPlan)({wallet,funding,proofRuntime:proofs,registry,plan,inventory:recovered,signature:signed.signature,assertAuthority:live,signal,onProgress}),
      calldata=batch?encodeFamilyBatchPayout(payout,plan.q,batch,poolCalldata):routed?encodeFamilyRoutedCall({routes,route:plan.route,q:plan.q,payer:prequote.relayWallet,operation,poolCalldata}):poolCalldata,
-     row=await set(id,r=>{if(r.phase!=='proving')fail('Preparation changed.');return {...r,calldata,calldataHash:keccak256(calldata)};});await simulate(row);
+     row=await set(id,r=>{if(r.phase!=='proving')fail('Preparation changed.');return {...r,calldata,calldataHash:keccak256(calldata)};});report(onProgress,'simulating');await simulate(row);
     return review(await set(id,r=>{if(r.phase!=='proving')fail('Preparation changed.');return {...r,phase:'prepared'};}));
    }catch(e){try{if(saved)await set(id,r=>r.phase==='proving'?{...r,phase:'failed'}:r);}finally{if(reserved)await fences.releaseUnsigned(id);}throw e;}finally{busy=false;}
   },
@@ -270,15 +275,16 @@ async function createNormalHost({walletController,store,provider,verificationPro
     if(operation===1)requireFamilyRecipientForPool(row.review.recipient,r);
     if(row.schema!=='stealthos-family-private-send-v2')fail('Cancel this earlier wallet-paid review and review a new relayed transaction.');
     if(row.authenticatedFeeRoutes!==true)fail('This saved review predates fee recipient verification. Cancel it and review the payment again.');
-    if(!row.batch)await simulate(row);
-    if(await approvePrivateSend(review(row))!==true)fail('Transfer approval declined.');
-    live();await simulate(row);
+    report(onProgress,'simulating');if(!row.batch)await simulate(row);
+    report(onProgress,'awaiting-approval');if(await approvePrivateSend(review(row))!==true)fail('Transfer approval declined.');
+    live();report(onProgress,'simulating');await simulate(row);
     await checkPriorSpendEvidence({store,pool:d.pool,generationId:r.generationId,nullifiers:row.nullifiers,head:await anchor(),provider,verificationProvider,fences});
     live();await fences.armForSubmission(preparedId);unsigned=null;row=await set(preparedId,r=>({...r,phase:'submitting'}));
+    report(onProgress,'submitting');
     const sent=await post('submit',{prequoteToken:row.prequoteToken,calldata:row.calldata});
     if(!/^0x[0-9a-f]{64}$/iu.test(sent?.transactionHash??''))fail('Submission outcome is uncertain; reconcile before continuing.');
     row=await set(preparedId,r=>({...r,transactionHash:sent.transactionHash.toLowerCase()}));
-    return row.batch?review(row):api.reconcile({preparedId});
+    report(onProgress,'confirming');return row.batch?review(row):api.reconcile({preparedId});
    }catch(error){if(unsigned){await fences.releaseUnsigned(preparedId);await set(preparedId,r=>r.phase==='prepared'?{...r,phase:'failed'}:r);}throw error;}finally{busy=false;}},
   async reconcile({preparedId,transactionHash,batch=false}){live();let row=await read(preparedId);if(Boolean(row.batch)!==batch)fail('Saved transfer type differs.');if(terminal(row)){
     if(row.phase==='cancelled'||!row.calldata)return review(row);

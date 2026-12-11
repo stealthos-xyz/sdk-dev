@@ -1,3 +1,4 @@
+import {reportFamilyOperationStage as report} from './family-operation-stage.mjs';
 import{quoteFamilyOperationFees,assertFamilyReviewedFees,familyTotalSpendAmounts} from './family-operation-review.mjs';
 import {allocateFamilyBatchPayouts} from './family-batch-review.mjs';
 /** Concrete enhanced wallet composition. One local authorization commits an
@@ -253,10 +254,12 @@ export async function createVantaEnhancedCandidateHost({ wallet, store, provider
           return { next: rows.map(row => row === r ? next : row), result: undefined };
         });
         try {
+          report(onProgress,'recovering-notes');
           const inventory = await recovery();
           if (initial.nullifiers.some(n => !inventory.notes.some(note => note.nullifier === n && note.status === "spendable"))) fail();
           const plan = initial.plan, cached = authorizationPreparations.get(intent.intentId);
           authorizationPreparations.delete(intent.intentId);
+          report(onProgress,'generating-proof');
           const proofs = await proveEnhancedPrivatePlan({ wallet, funding, components, fees, relay, plan, inventory, assertAuthority,
             preparedAuthorization:cached?.digest===plan.signedDigest?cached.preparedAuthorization:undefined });
           const proofBytes = encodeEnhancedFundingProof({ ...plan, ...proofs });
@@ -276,6 +279,7 @@ export async function createVantaEnhancedCandidateHost({ wallet, store, provider
           assertAuthority();
           await set(intent.intentId, r => ({ ...r, phase: "submitting" }));
           assertAuthority();
+          report(onProgress,'submitting');
           const sent = await relay.submit({intentId:intent.intentId,requestId:initial.requestId,calldata});
           live(); await journal.recordTransactionHash(initial.preparedId, sent.transactionHash);
           // A persisted relayer hash acknowledges submission. History verifies

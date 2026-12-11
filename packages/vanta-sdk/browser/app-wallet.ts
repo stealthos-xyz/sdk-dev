@@ -1,6 +1,8 @@
 import type{FamilyPrivateSendQuote}from'../fresh/family-normal-host.mjs';
 import type{FamilyRoutedQuote}from'../fresh/family-routed-host.mjs';
 import type{FamilyWithdrawalQuote,FamilyWithdrawalRecord}from'../fresh/family-enhanced-host.mjs';
+import {readFamilyOperationStage} from '../fresh/family-operation-stage.mjs';
+import type {VantaProgressListener} from '../api/developer.d.mts';
 import {depositWalletSubmissionCode, readDepositFailure, depositFailure, publicDepositFailure, uncertainDepositSubmission, DEPOSIT_SUBMISSION_REJECTED} from '../fresh/family-deposit-errors.mjs';
 import {matchesFamilyDepositApproval} from '../fresh/family-deposit-approval.mjs';
 import {encodeVantaFamilyReceivingAddress,decodeVantaFamilyReceivingAddress} from '../fresh/family-normal-address.mjs';
@@ -95,6 +97,7 @@ export async function createStealthOSAppWallet(input: {
   provider: SelectedFamilyWalletProvider; getSessionToken(): Promise<string>; serviceUrl?:string; workerUrl?:string|URL; rpcUrl: string; verificationRpcUrl: string; artifactBaseUrl: string;
   asset?: FamilyAsset; paymentRecipient?:FamilyNoteRecipient; assetConfiguration?:{url:string;handleId:string};
   onLocked?(reason: "locked" | "background" | "contextChanged"): void;
+  onProgress?:VantaProgressListener;
 }) {
   if (!input.provider || typeof input.provider.request !== "function")
     throw Error("Open your already connected wallet before using its private balance.");
@@ -125,7 +128,7 @@ export async function createStealthOSAppWallet(input: {
   let opened: OpenedWallet | null = null, expiry: ReturnType<typeof setTimeout> | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   let quoteRevision=0,recoveryRevision=0,runningRecovery=false;
-  const pending = new Map<number, {accept(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>}>();
+  const pending = new Map<number, {accept(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>;method?:string}>();
   const selected = async () => {
     const accounts = await input.provider.request({method: "eth_accounts"});
     const chain = await input.provider.request({method: "eth_chainId"});
@@ -168,7 +171,7 @@ export async function createStealthOSAppWallet(input: {
     if (!worker || disposed) return Promise.reject(unavailable());
     return new Promise<unknown>((accept, reject) => {
       const id = ++nextId, timer = setTimeout(() => stop("locked"), 10 * 60 * 1000);
-      pending.set(id, {accept, reject, timer});
+      pending.set(id, {accept, reject, timer,method:(message as {command?:string}).command});
       try {worker!.postMessage({...message, id}, transfer);}
       catch {clearTimeout(timer); pending.delete(id); reject(unavailable());}
     });
@@ -191,6 +194,14 @@ export async function createStealthOSAppWallet(input: {
     worker.addEventListener("message", ({data}) => {
       if (data?.kind === "progress") return;
       const p = pending.get(data?.id); if (!p) return;
+      if(data.kind==='operation-stage'){
+        const detail=readFamilyOperationStage({operationStage:data.detail});
+        if(detail&&p.method&&Number.isSafeInteger(data.elapsedMs)&&data.elapsedMs>=0&&data.elapsedMs<=600000){
+          const stage=p.method.startsWith('quote')?'quoting':/^(authorize|execute)/u.test(p.method)?'authorizing':'preparing';
+          queueMicrotask(()=>{try{Promise.resolve(input.onProgress?.({method:p.method!,stage,state:'started',detail,elapsedMs:data.elapsedMs})).catch(()=>{});}catch{}});
+        }
+        return;
+      }
       pending.delete(data.id); clearTimeout(p.timer);
       if (data.kind === "result") p.accept(data.result);
       else p.reject(Object.assign(readDepositFailure(data.depositFailure)??unavailable(typeof data.code === "string" ? data.code : "RUNTIME_UNAVAILABLE"),

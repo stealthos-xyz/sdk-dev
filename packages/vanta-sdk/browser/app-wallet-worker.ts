@@ -1,6 +1,7 @@
 import {quoteFamilyNetRoute} from '../fresh/family-route-review.mjs';
 import {createFamilyBalanceCache} from '../fresh/family-balance-cache.mjs';
 import {clearFamilyProofWarmup} from '../fresh/family-proof-platform.mjs';
+import {readFamilyOperationStage} from '../fresh/family-operation-stage.mjs';
 import {createFamilyPublicArtifactCache,walletWarmupPins,depositWarmupPins,enhancedWarmupPins} from '../fresh/family-public-artifact-cache.mjs';
 import {DEPOSIT_INSUFFICIENT_FUNDS,DEPOSIT_SUBMISSION_REJECTED,depositFailure,publicDepositFailure,readDepositFailure} from '../fresh/family-deposit-errors.mjs';
 /// <reference lib="webworker" />
@@ -54,6 +55,13 @@ const disposeRoutes=()=>{routeEpoch++;for(const host of routedHosts.values())hos
 let config: FamilyBootstrap, session: EnhancedWithdrawalHostSession;
 const controller = new AbortController();
 const uiPending = new Map<number, {accept(value: unknown): void; reject(error: Error): void}>();
+let operationTrace:{id:number;started:number;last?:string}|undefined;
+function traceOperationStage(value:unknown){
+ const detail=readFamilyOperationStage(value);
+ if(!detail||!operationTrace||operationTrace.last===detail)return;
+ operationTrace.last=detail;
+ scope.postMessage({kind:'operation-stage',id:operationTrace.id,detail,elapsedMs:Math.round(performance.now()-operationTrace.started)});
+}
 function secret(kind: string, value?: unknown): Promise<unknown> {
   if (!port || controller.signal.aborted) return Promise.reject(Error("Wallet is locked."));
   return new Promise((accept, reject) => {
@@ -187,7 +195,7 @@ function enhancedForAsset(asset: FamilyAsset) {
           return signature as string;
         },
         getSession: () => {live(); return session;}, signal: controller.signal,
-        onProgress: () => scope.postMessage({kind: "progress"})});
+        onProgress: traceOperationStage});
 }
 function depositForAsset(asset: FamilyAsset) {
   return createVantaFamilyDepositHost({walletController:wallet!,store:store!,provider,verificationProvider:independent,
@@ -197,23 +205,23 @@ function depositForAsset(asset: FamilyAsset) {
           const result=await secret("depositApprove",review);live(revision);return result===true;},
         submitTransaction:async request=>{live();if(!depositAction)fail();const revision=epoch;
           const result=await secret("depositSubmit",request) as {transactionHash:string};live(revision);return result;},
-        onProgress:()=>scope.postMessage({kind:"progress"})});
+        onProgress:traceOperationStage});
 }
 function withdrawalForAsset(asset: FamilyAsset, revision = epoch) {
   return createVantaFamilyWithdrawalHost({walletController:wallet!,store:store!,provider,verificationProvider:independent,relayerUrl:config.relayerUrl,artifactBaseUrl:config.artifactBaseUrl,asset,walletAddress:config.session.wallet,fetcher,signal:controller.signal,partnerAssetConfiguration:config.partnerAssetConfiguration,
-    getReviewDisplayCache:()=>balanceCache,
+    getReviewDisplayCache:()=>balanceCache,onProgress:traceOperationStage,
     approvePrivateSend:async review=>{live(revision);if(!privateSendAction)fail();return await secret('privateSendApprove',review)===true;}});
 }
 function routeForAsset(asset: FamilyAsset, operation: 4 | 5, revision = epoch, routesRevision = routeEpoch) {
   return createVantaFamilyRoutedHost({operation,walletController:wallet!,store:store!,provider,verificationProvider:independent,
     relayerUrl:config.relayerUrl,artifactBaseUrl:config.artifactBaseUrl,asset,walletAddress:config.session.wallet,fetcher,signal:controller.signal,partnerAssetConfiguration:config.partnerAssetConfiguration,
-    getReviewDisplayCache:()=>balanceCache,
+    getReviewDisplayCache:()=>balanceCache,onProgress:traceOperationStage,
     approveRoute:async review=>{live(revision);if(!routedAction||routeEpoch!==routesRevision)fail();const approved=await secret('routedApprove',review);live(revision);return approved===true;}});
 }
 function privateSendForAsset(asset: FamilyAsset) {
   return createVantaFamilyPrivateSendHost({walletController:wallet!,store:store!,provider,verificationProvider:independent,
        relayerUrl:config.relayerUrl,artifactBaseUrl:config.artifactBaseUrl,asset,walletAddress:config.session.wallet,fetcher,signal:controller.signal,partnerAssetConfiguration:config.partnerAssetConfiguration,
-       getReviewDisplayCache:()=>balanceCache,
+       getReviewDisplayCache:()=>balanceCache,onProgress:traceOperationStage,
        approvePrivateSend:async review=>{live();if(!privateSendAction)fail();const revision=epoch;
         const approved=await secret('privateSendApprove',review);live(revision);return approved===true;}});
 }
@@ -539,6 +547,7 @@ scope.addEventListener("message", async ({data, ports}) => {
   }
   if (!data || !Number.isSafeInteger(data.id) || data.id <= lastId || busy) return;
   lastId = data.id; busy = true; const revision = epoch;
+  if(data.kind==='invoke'&&/^(quote|prepare|authorize|execute)/u.test(data.command??''))operationTrace={id:data.id,started:performance.now()};
   try {
     const result = data.kind === "initialize" ? await initialize(data.config, ports[0]) :
       data.kind === "invoke" && data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
@@ -567,5 +576,5 @@ scope.addEventListener("message", async ({data, ports}) => {
     scope.postMessage({kind: "error", id: data.id,
       code: typeof code === "string" && /^[A-Z_]{1,64}$/u.test(code) ? code : "RUNTIME_UNAVAILABLE", hasBackup, depositFailure:publicDepositFailure(error)});
     if (data.kind === "initialize") dispose();
-  } finally {busy = false;}
+  } finally {operationTrace=undefined;busy = false;}
 });

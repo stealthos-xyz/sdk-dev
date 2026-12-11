@@ -1,3 +1,4 @@
+import {reportFamilyOperationStage as report} from './family-operation-stage.mjs';
 import {VANTA_POLICY_REGISTRY_ABI as POLICY,vantaPolicyPoseidon} from './partner-policy-kzg.mjs';
 import {journalAnchorCurrent} from './family-journal-anchor.mjs';
 import {getSharedConfirmedBlock} from './transaction-confirmations.mjs';
@@ -138,7 +139,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
     if(busy)fail("another deposit is running");busy=true;let stage="Wallet session";
     try{
      const gross=depositAmount(amountAtomic),authority=session(amountAtomic);
-     stage="Supported asset";await enabled();stage="Pool bindings";const state=await poolState(),common={release,resources,asset,provider,verificationProvider,relayerUrl,fetcher,signal:controller.signal};
+     stage="Supported asset";report(onProgress,'authorizing-fees');await enabled();stage="Pool bindings";const state=await poolState(),common={release,resources,asset,provider,verificationProvider,relayerUrl,fetcher,signal:controller.signal};
      stage="Receiving routes";const [protocol,partner]=await Promise.all([resolveFamilyDepositRoute({...common,handle:"protocol.stealth"}),resolveFamilyDepositRoute({...common,handle:partnerHandle})]);
      stage="Partner fee policy";const membership=await registry.resolveMembership({asset,basePartnerId:BigInt(partner.handleId),operation:2,relation:"combined"});
      if(address(membership.pool)!==d.pool||address(membership.asset)!==d.asset||membership.operation!==2||
@@ -150,7 +151,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
 
      if(expectedQuote&&!matchesReviewedDepositPolicy(expectedQuote,membership,partnerFee,now()))
       fail('Partner deposit fees or receiving policy changed. Review the deposit again.');
-     stage="Private note encryption";const owned=publicRecipient?delivery.createRecipientNote({recipient:publicRecipient,amountAtomic:(gross-partnerFee).toString()}):await delivery.createOwnedNote({wallet,amountAtomic:(gross-partnerFee).toString()});
+     stage="Private note encryption";report(onProgress,'building-witness');const owned=publicRecipient?delivery.createRecipientNote({recipient:publicRecipient,amountAtomic:(gross-partnerFee).toString()}):await delivery.createOwnedNote({wallet,amountAtomic:(gross-partnerFee).toString()});
      const protocolNote=delivery.createRecipientNote({recipient:recipient(protocol),amountAtomic:"0"});
      const partnerNote=delivery.createRecipientNote({recipient:recipient(partner),amountAtomic:partnerFee.toString()});
      const notes=[owned,protocolNote,partnerNote],outputs=[...notes.map(n=>n.commitment),ZERO,ZERO];
@@ -164,7 +165,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
       envelopesHash:keccak256(coder.encode(["bytes32[5]"],[[...encryptedOutputs.slice(0,3).map(keccak256),ZERO,ZERO]])),
       feeSlotsHash:keccak256(coder.encode(["uint8[2]"],[[1,2]])),feeTermsHash:BigInt(terms),partnerRegistryRoot:membership.root};
      stableSession(authority,amountAtomic);
-     stage="Native wallet screening";const clearance=await requireNativeWalletClearance({release,payer,verifier:state.clearance,timestamp:state.block.timestamp,
+     stage="Native wallet screening";report(onProgress,'screening');const clearance=await requireNativeWalletClearance({release,payer,verifier:state.clearance,timestamp:state.block.timestamp,
       read:(to,abi,method,args)=>both(to,abi,method,args,state.block),serviceUrl:relayerUrl,fetcher:fetcher??fetch,signal:controller.signal});
      stage="Deposit intent";const intentSource=await both(d.pool,ABI,'currentSource',[],state.block);
      const signed=await buildDirectFamilyDepositIntent({chainId:resources.chainId,pool:d.pool,asset:d.asset,fee:state.fee,draft,source:intentSource,
@@ -184,11 +185,11 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
       fee_note_random:partnerNote.random,fee_note_amount_units:partnerFee.toString(),reference_amount_units:amountAtomic,amount_salt:ZERO}});
      const expected=depositPublicSignals({domain,quote:signed.quote,digest:signed.digest,outputs,tokenHash:delivery.tokenHash,
       protocolCommitment:state.protocolCommitment,registry:membership.registry,policyContext:membership.policyContext});
-     stage="Proof generation";const proof=assertFamilyDepositProof(await proofs.proveDeposit({request:{walletWitness:witness,expectedPublicSignals:expected},signal:controller.signal}),expected);
+     stage="Proof generation";report(onProgress,'generating-proof');const proof=assertFamilyDepositProof(await proofs.proveDeposit({request:{walletWitness:witness,expectedPublicSignals:expected},signal:controller.signal}),expected);
      stableSession(authority,amountAtomic);
      const block=await anchored(),source=await both(d.pool,ABI,"currentSource",[],block),rowStart=Number(source.rows);
      if(BigInt(source.epoch)!==signed.quote.epoch||BigInt(source.checkpoint)!==signed.quote.checkpoint||rowStart<32||rowStart+3>65536)fail("deposit source moved");
-     stage="Append keys";const keys=await funding.rowKeys(rowStart,3);if(keys.length!==3)fail("deposit needs exactly three authenticated append keys");
+     stage="Append keys";report(onProgress,'opening-notes');const keys=await funding.rowKeys(rowStart,3);if(keys.length!==3)fail("deposit needs exactly three authenticated append keys");
      const rowKeys=[...keys,zeroRow,zeroRow],calldata=ABI.encodeFunctionData("depositWithPrivateFeeNotes",
       [signed.quote,outputs,encryptedOutputs,rowKeys,[1,2],proof,clearance.encoded]).toLowerCase();
      stage="Recovery verification";
@@ -199,7 +200,7 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
      const record={preparedId:hexlify(randomBytes(32)),quoteNonce:signed.quote.nonce.toLowerCase(),amountAtomic,
       deadline:Number(signed.quote.deadline),session:authority,transaction,transactionDigest:depositTransactionDigest(transaction),preparedAtBlock:block.number,...(recipientAddress?{paymentRecipient:recipientAddress}:{}),
       plan:json({quote:signed.quote,rowStart,outputs,encryptedOutputs,ownedNote:owned})};
-     stage="Contract simulation";await simulate(record);stableSession(authority,amountAtomic);
+     stage="Contract simulation";report(onProgress,'simulating');await simulate(record);stableSession(authority,amountAtomic);
      stage="Pending deposit journal";return review(await journal.reserve(record));
     }catch(error){throw depositFailure(error,stage);}finally{busy=false;}
    };
@@ -243,21 +244,21 @@ export async function createVantaFamilyDepositHost({walletController,store,provi
     return prepareDeposit({amountAtomic:selected.quote.amountAtomic,partnerHandle:selected.partnerHandle},selected.quote);
    },
    async executeDeposit({preparedId}={}){
-    if(busy)fail("another deposit is running");busy=true;let stage="Supported asset";
+    if(busy)fail("another deposit is running");busy=true;let stage="Supported asset";report(onProgress,'authorizing-fees');
     try{
      await enabled();stage="Pending deposit journal";const r=await journal.read(hash(preparedId));stage="Wallet session";const authority=session(r.amountAtomic);
      if(r.paymentRecipient!==recipientAddress)fail('saved payment recipient differs');
      if(r.phase!=="prepared"||r.session.subjectId!==authority.subjectId||r.session.sessionId!==authority.sessionId)fail("deposit cannot be submitted again");
      if(depositTransactionDigest(r.transaction)!==r.transactionDigest)fail("stored transaction bytes differ");
-     stage="Contract simulation";await simulate(r);stableSession(authority,r.amountAtomic);
-     stage="Deposit approval";if(await approveDeposit(review(r))!==true)fail("deposit approval declined");
-     stableSession(authority,r.amountAtomic);stage="Contract simulation";await simulate(r);
+     stage="Contract simulation";report(onProgress,'simulating');await simulate(r);stableSession(authority,r.amountAtomic);
+     stage="Deposit approval";report(onProgress,'awaiting-approval');if(await approveDeposit(review(r))!==true)fail("deposit approval declined");
+     stableSession(authority,r.amountAtomic);stage="Contract simulation";report(onProgress,'simulating');await simulate(r);
      stage="Pending deposit journal";await journal.arm(r.preparedId,authority,async checkpoint=>
       journalAnchorCurrent(checkpoint,await getSharedConfirmedBlock(provider,verificationProvider),provider,verificationProvider));
      // Ambiguous errors after this durable barrier must be reconciled.
      const barrier=await journal.read(r.preparedId);if(barrier.phase!=="broadcast-uncertain")fail("submission barrier was not durable");
      stableSession(authority,r.amountAtomic);
-     stage="Wallet submission";let sent;
+     stage="Wallet submission";report(onProgress,'submitting');let sent;
      try{
       sent=await submitTransaction({preparedId:r.preparedId,...r.transaction,transactionDigest:r.transactionDigest});
      }catch(error){

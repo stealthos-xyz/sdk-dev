@@ -8,7 +8,7 @@ import {STEALTHOS_SDK_VERSION} from '../fresh/sdk-version.mjs';
 import {notifyProgress,observePartnerClient,reconcilePartnerTransaction} from './partner-progress.mjs';
 import {normalizeVantaError,normalizeVantaTransactionStatus} from '../api/developer.mjs';
 export {STEALTHOS_SDK_VERSION};
-async function openPartner({configuration:c,provider,asset='native',workerUrl,onLocked,paymentRecipient}){
+async function openPartner({configuration:c,provider,asset='native',workerUrl,onLocked,paymentRecipient,onProgress}){
  const release=getCompiledFamilyEvmRelease(),origin=globalThis.location.origin;
  if(c?.schema!=='stealthos-partner-integration-v1'||c.sdkVersion!==STEALTHOS_SDK_VERSION||c.networkId!==release.pins.networkId||
   c.generationId!==release.pins.generationId||!/^0x[0-9a-f]{64}$/u.test(c.handleId??'')||!provider?.request)throw Error('Load the public configuration for this signed SDK release.');
@@ -49,7 +49,7 @@ async function openPartner({configuration:c,provider,asset='native',workerUrl,on
  let bridge;
  try{bridge=await createStealthOSAppWallet({provider,asset,workerUrl,getSessionToken,serviceUrl:c.serviceUrl,...(paymentRecipient?{paymentRecipient}:{}),
   rpcUrl:rpc.primary,verificationRpcUrl:rpc.verification,artifactBaseUrl:c.artifactBaseUrl,assetConfiguration:{url:c.assetConfigurationUrl,handleId:c.handleId},
-  onLocked:reason=>{transport.invalidate();onLocked?.(reason);}});}
+  onProgress,onLocked:reason=>{transport.invalidate();onLocked?.(reason);}});}
  catch(error){transport.dispose();throw error;}
  let previewPending;
  async function fetchNetworkGas(){
@@ -97,7 +97,7 @@ export async function openStealthOSPublicPayment({configuration,provider,recipie
  let bridge;
  try{const {decodeVantaFamilyReceivingAddress}=await import('../fresh/family-normal-address.mjs');
  const target=decodeVantaFamilyReceivingAddress(recipient),asset=BigInt(target.asset)===0n?'native':target.asset;
- bridge=await openPartner({configuration,provider,asset,workerUrl,onLocked,paymentRecipient:target});
+ bridge=await openPartner({configuration,provider,asset,workerUrl,onLocked,paymentRecipient:target,onProgress});
  const context=await bridge.openPublicPayment();notifyProgress(onProgress,{method:'openStealthOSPublicPayment',stage:'connecting',state:'completed'});return observePartnerClient({context,recipient,
   reconcileTransaction:async({id,transactionHash})=>normalizeVantaTransactionStatus({operation:'payment',id,result:await bridge.reconcileDeposit({preparedId:id,...(transactionHash===undefined?{}:{transactionHash})})}),
   quotePayment:input=>bridge.quoteDeposit(input),approvePaymentAsset:input=>bridge.approvePaymentAsset(input),prepareReviewedPayment:input=>bridge.prepareReviewedDeposit(input),

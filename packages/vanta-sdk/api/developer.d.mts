@@ -7,7 +7,8 @@ export const VANTA_ERROR_CODES:readonly VantaErrorCode[];
 export class VantaSdkError extends Error {readonly code:VantaErrorCode;readonly recovery:VantaRecoveryAction;constructor(code?:VantaErrorCode);}
 export function normalizeVantaError(error:unknown,options?:{submissionMayHaveStarted?:boolean}):VantaSdkError;
 export type VantaProgressStage='connecting'|'wallet'|'synchronizing'|'quoting'|'preparing'|'authorizing'|'reconciling'|'history';
-export type VantaProgressEvent=Readonly<{method:string;stage:VantaProgressStage;state:'started'|'completed'|'failed';code?:VantaErrorCode}>;
+export type VantaOperationDetail='reviewing-fees'|'recovering-notes'|'authorizing-fees'|'building-witness'|'screening'|'generating-proof'|'generating-fee-proof'|'opening-notes'|'generating-spend-proof'|'generating-payout-proof'|'simulating'|'awaiting-approval'|'submitting'|'confirming';
+export type VantaProgressEvent=Readonly<{method:string;stage:VantaProgressStage;state:'started'|'completed'|'failed';code?:VantaErrorCode;detail?:VantaOperationDetail;elapsedMs?:number}>;
 export type VantaProgressListener=(event:VantaProgressEvent)=>void|Promise<void>;
 export type VantaTransactionStatus=Readonly<{id:string;operation:VantaOperation;phase:VantaTransactionPhase;complete:boolean;transactionHash:string|null;outputTransactionHash:string|null}>;
 export function normalizeVantaTransactionStatus(input:{operation:VantaOperation;id?:string;result:unknown}):VantaTransactionStatus;

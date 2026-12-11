@@ -151,6 +151,8 @@
     "fresh/family-note-recovery.mjs",
     "fresh/family-operation-review.d.mts",
     "fresh/family-operation-review.mjs",
+    "fresh/family-operation-stage.mjs",
+    "fresh/family-operation-stage.d.mts",
     "fresh/family-partner-app-config-core.mjs",
     "fresh/family-partner-app-config.d.mts",
     "fresh/family-partner-app-config.mjs",
