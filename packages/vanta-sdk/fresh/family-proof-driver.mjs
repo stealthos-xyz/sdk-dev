@@ -474,9 +474,14 @@ function createVantaBrowserBound4WorkerFactory(release, artifacts) {
   return () => {
     let worker = new runtime.Worker(new URL("./unified-bound4-bootstrap-worker.js", import.meta.url), {
       type: "module"
-    }), ready = !1, stopped = !1, queue = [], listeners = { message: /* @__PURE__ */ new Set(), error: /* @__PURE__ */ new Set() }, fail3 = (message = "Vanta pinned BOUND4 worker failed") => {
+    }), ready = !1, stopped = !1, resolveReady, rejectReady, readyPromise = new Promise((resolve, reject) => {
+      resolveReady = resolve, rejectReady = reject;
+    });
+    readyPromise.catch(() => {
+    });
+    let queue = [], listeners = { message: /* @__PURE__ */ new Set(), error: /* @__PURE__ */ new Set() }, fail3 = (message = "Vanta pinned BOUND4 worker failed") => {
       if (!stopped) {
-        stopped = !0, queue.length = 0;
+        stopped = !0, queue.length = 0, rejectReady(Error(message));
         for (let cb of listeners.error) cb({ error: Error(message) });
         worker.terminate();
       }
@@ -492,7 +497,7 @@ function createVantaBrowserBound4WorkerFactory(release, artifacts) {
           fail3();
           return;
         }
-        ready = !0;
+        ready = !0, resolveReady();
         for (let item of queue) worker.postMessage(item.message, item.transfer);
         queue.length = 0;
         return;
@@ -507,6 +512,12 @@ function createVantaBrowserBound4WorkerFactory(release, artifacts) {
       worker.postMessage({ ...config, glueBytes, wasmBytes }, [glueBytes.buffer, wasmBytes.buffer]);
     } else worker.postMessage(config);
     return Object.freeze({
+      whenReady() {
+        return readyPromise;
+      },
+      isUsable() {
+        return !stopped;
+      },
       postMessage(message, transfer) {
         if (stopped) throw Error("Vanta BOUND4 worker terminated");
         if (ready) worker.postMessage(message, transfer);
@@ -522,7 +533,7 @@ function createVantaBrowserBound4WorkerFactory(release, artifacts) {
         listeners[type].delete(callback);
       },
       terminate() {
-        stopped || (stopped = !0, queue.length = 0, worker.terminate());
+        stopped || (stopped = !0, queue.length = 0, rejectReady(Error("Vanta BOUND4 worker terminated")), worker.terminate());
       }
     });
   };

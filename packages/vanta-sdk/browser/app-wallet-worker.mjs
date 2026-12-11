@@ -1,6 +1,7 @@
 // browser/app-wallet-worker.ts
 import { quoteFamilyNetRoute } from "../fresh/family-route-review.mjs";
 import { createFamilyBalanceCache } from "../fresh/family-balance-cache.mjs";
+import { clearFamilyProofWarmup } from "../fresh/family-proof-platform.mjs";
 import { createFamilyPublicArtifactCache, walletWarmupPins, depositWarmupPins, enhancedWarmupPins } from "../fresh/family-public-artifact-cache.mjs";
 import { DEPOSIT_INSUFFICIENT_FUNDS, DEPOSIT_SUBMISSION_REJECTED, depositFailure, publicDepositFailure, readDepositFailure } from "../fresh/family-deposit-errors.mjs";
 import { hexlify, keccak256, toUtf8Bytes } from "ethers";
@@ -482,6 +483,7 @@ function secret(kind, value) {
 }
 function disposeAssetHosts() {
   assetRevision++;
+  clearFamilyProofWarmup();
   enhanced?.dispose();
   enhanced = void 0;
   deposit?.dispose();
@@ -985,12 +987,14 @@ async function invoke(command, payload, history) {
       void deposit.warmWalletClearance().catch(() => {
       });
       setTimeout(() => {
-        if (selectedRevision !== assetRevision) return;
-        void publicArtifacts?.warm().catch(() => {
-        });
+        if (selectedRevision !== assetRevision || controller.signal.aborted) return;
         void deposit?.warmProofRuntime().catch(() => {
         });
         void withdrawalHost().then((host) => host.warmProofRuntime()).catch(() => {
+        });
+        void publicArtifacts?.warm().then(() => {
+          if (selectedRevision === assetRevision && !controller.signal.aborted) return publicArtifacts?.warmEnhanced();
+        }).catch(() => {
         });
       }, 0);
       return {
@@ -1269,6 +1273,14 @@ scope.addEventListener("message", async ({ data, ports }) => {
     const result = data.kind === "initialize" ? await initialize(data.config, ports[0]) : data.kind === "invoke" && data.payload && typeof data.payload === "object" && !Array.isArray(data.payload) ? await invokeScoped(data.command, data.payload) : fail2();
     live(revision);
     scope.postMessage({ kind: "result", id: data.id, result });
+    if (/^(prepare|authorize|execute)/u.test(data.command ?? "")) {
+      const selectedRevision = assetRevision;
+      setTimeout(() => {
+        if (!busy && !controller.signal.aborted && revision === epoch && selectedRevision === assetRevision)
+          void deposit?.warmProofRuntime().catch(() => {
+          });
+      }, 0);
+    }
     if (data.command === "quoteWithdrawal" && data.payload?.enhanced === true) {
       setTimeout(() => {
         if (!controller.signal.aborted && revision === epoch) void publicArtifacts?.warmEnhanced().catch(() => {
