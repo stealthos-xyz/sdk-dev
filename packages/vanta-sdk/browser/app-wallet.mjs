@@ -1,4 +1,5 @@
 // browser/app-wallet.ts
+import { readFamilyOperationStage } from "../fresh/family-operation-stage.mjs";
 import { depositWalletSubmissionCode, readDepositFailure, depositFailure, publicDepositFailure, uncertainDepositSubmission, DEPOSIT_SUBMISSION_REJECTED } from "../fresh/family-deposit-errors.mjs";
 import { matchesFamilyDepositApproval } from "../fresh/family-deposit-approval.mjs";
 import { encodeVantaFamilyReceivingAddress, decodeVantaFamilyReceivingAddress } from "../fresh/family-normal-address.mjs";
@@ -255,7 +256,7 @@ async function createStealthOSAppWallet(input) {
     if (!worker || disposed) return Promise.reject(unavailable());
     return new Promise((accept, reject) => {
       const id = ++nextId, timer = setTimeout(() => stop("locked"), 10 * 60 * 1e3);
-      pending.set(id, { accept, reject, timer });
+      pending.set(id, { accept, reject, timer, method: message.command });
       try {
         worker.postMessage({ ...message, id }, transfer);
       } catch {
@@ -284,6 +285,20 @@ async function createStealthOSAppWallet(input) {
       if (data?.kind === "progress") return;
       const p = pending.get(data?.id);
       if (!p) return;
+      if (data.kind === "operation-stage") {
+        const detail = readFamilyOperationStage({ operationStage: data.detail });
+        if (detail && p.method && Number.isSafeInteger(data.elapsedMs) && data.elapsedMs >= 0 && data.elapsedMs <= 6e5) {
+          const stage = p.method.startsWith("quote") ? "quoting" : /^(authorize|execute)/u.test(p.method) ? "authorizing" : "preparing";
+          queueMicrotask(() => {
+            try {
+              Promise.resolve(input.onProgress?.({ method: p.method, stage, state: "started", detail, elapsedMs: data.elapsedMs })).catch(() => {
+              });
+            } catch {
+            }
+          });
+        }
+        return;
+      }
       pending.delete(data.id);
       clearTimeout(p.timer);
       if (data.kind === "result") p.accept(data.result);

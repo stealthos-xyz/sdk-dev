@@ -2,6 +2,7 @@
 import { quoteFamilyNetRoute } from "../fresh/family-route-review.mjs";
 import { createFamilyBalanceCache } from "../fresh/family-balance-cache.mjs";
 import { clearFamilyProofWarmup } from "../fresh/family-proof-platform.mjs";
+import { readFamilyOperationStage } from "../fresh/family-operation-stage.mjs";
 import { createFamilyPublicArtifactCache, walletWarmupPins, depositWarmupPins, enhancedWarmupPins } from "../fresh/family-public-artifact-cache.mjs";
 import { DEPOSIT_INSUFFICIENT_FUNDS, DEPOSIT_SUBMISSION_REJECTED, depositFailure, publicDepositFailure, readDepositFailure } from "../fresh/family-deposit-errors.mjs";
 import { hexlify, keccak256, toUtf8Bytes } from "ethers";
@@ -473,6 +474,13 @@ var config;
 var session;
 var controller = new AbortController();
 var uiPending = /* @__PURE__ */ new Map();
+var operationTrace;
+function traceOperationStage(value) {
+  const detail = readFamilyOperationStage(value);
+  if (!detail || !operationTrace || operationTrace.last === detail) return;
+  operationTrace.last = detail;
+  scope.postMessage({ kind: "operation-stage", id: operationTrace.id, detail, elapsedMs: Math.round(performance.now() - operationTrace.started) });
+}
 function secret(kind, value) {
   if (!port || controller.signal.aborted) return Promise.reject(Error("Wallet is locked."));
   return new Promise((accept, reject) => {
@@ -706,7 +714,7 @@ function enhancedForAsset(asset) {
       return session;
     },
     signal: controller.signal,
-    onProgress: () => scope.postMessage({ kind: "progress" })
+    onProgress: traceOperationStage
   });
 }
 function depositForAsset(asset) {
@@ -742,7 +750,7 @@ function depositForAsset(asset) {
       live(revision);
       return result;
     },
-    onProgress: () => scope.postMessage({ kind: "progress" })
+    onProgress: traceOperationStage
   });
 }
 function withdrawalForAsset(asset, revision = epoch) {
@@ -759,6 +767,7 @@ function withdrawalForAsset(asset, revision = epoch) {
     signal: controller.signal,
     partnerAssetConfiguration: config.partnerAssetConfiguration,
     getReviewDisplayCache: () => balanceCache,
+    onProgress: traceOperationStage,
     approvePrivateSend: async (review) => {
       live(revision);
       if (!privateSendAction) fail2();
@@ -781,6 +790,7 @@ function routeForAsset(asset, operation, revision = epoch, routesRevision = rout
     signal: controller.signal,
     partnerAssetConfiguration: config.partnerAssetConfiguration,
     getReviewDisplayCache: () => balanceCache,
+    onProgress: traceOperationStage,
     approveRoute: async (review) => {
       live(revision);
       if (!routedAction || routeEpoch !== routesRevision) fail2();
@@ -804,6 +814,7 @@ function privateSendForAsset(asset) {
     signal: controller.signal,
     partnerAssetConfiguration: config.partnerAssetConfiguration,
     getReviewDisplayCache: () => balanceCache,
+    onProgress: traceOperationStage,
     approvePrivateSend: async (review) => {
       live();
       if (!privateSendAction) fail2();
@@ -1269,6 +1280,7 @@ scope.addEventListener("message", async ({ data, ports }) => {
   lastId = data.id;
   busy = true;
   const revision = epoch;
+  if (data.kind === "invoke" && /^(quote|prepare|authorize|execute)/u.test(data.command ?? "")) operationTrace = { id: data.id, started: performance.now() };
   try {
     const result = data.kind === "initialize" ? await initialize(data.config, ports[0]) : data.kind === "invoke" && data.payload && typeof data.payload === "object" && !Array.isArray(data.payload) ? await invokeScoped(data.command, data.payload) : fail2();
     live(revision);
@@ -1316,6 +1328,7 @@ scope.addEventListener("message", async ({ data, ports }) => {
     });
     if (data.kind === "initialize") dispose();
   } finally {
+    operationTrace = void 0;
     busy = false;
   }
 });

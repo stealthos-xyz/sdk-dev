@@ -17,7 +17,7 @@ const js=await transform(`export function harness(adapters){
  const live=()=>{},fail=()=>{throw Error('Wrong runtime scope');},hexlify=()=> '0x00',secret=()=>{},setTimeout=()=>0;
  const getCompiledFamilyEvmRelease=()=>({lock:{contracts:[{kind:'pool',address:'pool-native'},{kind:'pool',address:'pool-bnm'}]}}),getCompiledVantaFamilyProofResources=()=>({funding:{pools:[{asset:'0x0000000000000000000000000000000000000000',pool:'pool-native'},{asset:'bnm',pool:'pool-bnm'}]}});
  const createVantaFamilyEnhancedHost=adapters.enhanced,createVantaFamilyDepositHost=adapters.deposit,createVantaFamilyWithdrawalHost=adapters.withdrawal;
- const disposeRoutes=()=>{},publicArtifacts=undefined;
+ const disposeRoutes=()=>{},publicArtifacts=undefined,traceOperationStage=()=>{},clearFamilyProofWarmup=()=>{};
  ${disposal}
  ${slice('function enhancedForAsset(', 'function routeForAsset(')}
  ${withdrawal}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {hexlify,randomBytes} from 'ethers';
+import {reportFamilyOperationStage as report} from '../fresh/family-operation-stage.mjs';
 import {selectFamilyPrivateSendNotes} from '../fresh/family-normal-selection.mjs';
 import {familyTotalSpendAmounts} from '../fresh/family-operation-review.mjs';
 import {requireFamilyRecipientForPool} from '../fresh/family-normal-address.mjs';
@@ -16,7 +17,8 @@ for(const operation of [0,1])for(const width of [8,32])test('read-only quote ove
  const cache={},pending=Promise.withResolvers(),policy=Promise.withResolvers(),widths=[],scans=[],events=[],quotes=new Map();
  const d={pool:address(1),asset:address(0),setupId:id(6),deploymentBlock:1},r={deployment:d,familyTag:id(1),chainId:6281971,genesisHash:id(2),generationId:id(7)},available={complete:true,publicCommitments:[],epochs:[{epoch:0}],notes:Array.from({length:width===8?1:9},(_,i)=>({epoch:0,row:32+i,status:'spendable',nullifier:id(i+1),opening:{amount_units:width===8?'10000':'1100'}}))};
  const provider={},verificationProvider={},delivery={},wallet={};
- const env={provider,verificationProvider,delivery,wallet,d,r,releaseContext:undefined,operation,routed:false,privateScope:false,asset:'native',quotes,events,
+ const stages=[];
+ const env={report,onProgress:stage=>stages.push(stage),provider,verificationProvider,delivery,wallet,d,r,releaseContext:undefined,operation,routed:false,privateScope:false,asset:'native',quotes,events,
   requireFamilyRecipientForPool,
   getReviewDisplayCache:()=>cache,
   recoverFamilyCanonicalNotes:async options=>{scans.push(options.displayCache);if(options.displayCache){await pending.promise;}return available;},
@@ -30,7 +32,7 @@ for(const operation of [0,1])for(const width of [8,32])test('read-only quote ove
   genesisHash:r.genesisHash,generationId:r.generationId,setupId:d.setupId,pool:d.pool,asset:d.asset,masterPublicKey:id(11),viewingPublicKey:id(12)};
  const quote=harness.api.quote({amountAtomic:'9000',recipient,partnerHandle:'fixture.stealth'});
  await new Promise(setImmediate);
- assert.deepEqual(events,['gas','policy','warm']);assert.deepEqual(widths,[8]);assert.deepEqual(scans,[cache]);assert.equal(quotes.size,0);
+ assert.deepEqual(stages,[{operationStage:'reviewing-fees'}]);assert.deepEqual(events,['gas','policy','warm']);assert.deepEqual(widths,[8]);assert.deepEqual(scans,[cache]);assert.equal(quotes.size,0);
  pending.resolve();policy.resolve();
  const result=await quote;
  assert.deepEqual(result.recipient,recipient);

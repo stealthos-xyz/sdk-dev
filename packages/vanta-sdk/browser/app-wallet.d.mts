@@ -1,6 +1,7 @@
 import type { FamilyPrivateSendQuote } from '../fresh/family-normal-host.mjs';
 import type { FamilyRoutedQuote } from '../fresh/family-routed-host.mjs';
 import type { FamilyWithdrawalQuote, FamilyWithdrawalRecord } from '../fresh/family-enhanced-host.mjs';
+import type { VantaProgressListener } from '../api/developer.d.mts';
 import type { FamilyPrivateSendReview, FamilyNoteRecipient } from '../fresh/family-normal-host.mjs';
 import type { FamilyRoutedReview } from '../fresh/family-routed-host.mjs';
 import type { FamilyDepositReview } from "../fresh/family-deposit-host.mjs";
@@ -108,6 +109,7 @@ export declare function createStealthOSAppWallet(input: {
         handleId: string;
     };
     onLocked?(reason: "locked" | "background" | "contextChanged"): void;
+    onProgress?: VantaProgressListener;
 }): Promise<Readonly<{
     release: FamilyReleaseSummary;
     hasBackup: boolean;
